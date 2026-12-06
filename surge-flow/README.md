@@ -1,13 +1,13 @@
 # YouTube 全轨字幕 · 繁中入口显示简体
 
-适用于 iPad 的 Shadowrocket。YouTube 选择 **字幕 → 自动翻译 → 繁體中文**，译文在本机转换后显示为简体单语。其他自动翻译语言按各自的目标处理。普通英文 CC 可单独选择。
+适用于 Shadowrocket。YouTube 选择 **字幕 → 自动翻译 → 繁體中文**，译文在本机转换后显示为简体单语。其他自动翻译语言按各自的目标处理。普通英文 CC 可单独选择。
 
-- [导入 v1.0.4 简体输出测试版](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.4/yt-caption-surge-flow-hans-v1.0.4.sgmodule)
+- [导入 v1.0.4](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.4/yt-caption-surge-flow-hans-v1.0.4.sgmodule)
 - [下载完整源码与词表](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.4/yt-caption-surge-flow-1.0.4-test.zip)
 
-## iPad 复测
+## 复测
 
-1. 停用旧字幕模块。在小火箭 **配置 → 模块 → ＋** 粘贴上方地址，只启用这个版本。沿用原先的 `FINAL,DIRECT`、已信任的 HTTPS 解密和 OpenClash 出口。
+1. 按 [Shadowrocket 用法](../README.md#shadowrocket-用法) 启用本版，并使用已信任的 HTTPS 解密配置。
 2. 从后台彻底退出 YouTube，再打开 Variety 的 **《Sadie Sink Talks Her Little Known Singing Skills, 'Stranger Things 5' & Brendan Fraser》**（27:31）。选择 **自动翻译 → 繁體中文**，在有对白处确认是否出现简体字幕。
 3. 查看 `[YT Surge Flow 1.0.4]` 的一行结果。`result=translated ready=674/674` 表示已补齐。`result=partial ready=673/674` 表示已交回 673 条简体，缺句的位置留空。`failures` 只记录失败类型。准备阶段的提示仅在开头显示，复测时可结合日志判断当轮结果。
 
