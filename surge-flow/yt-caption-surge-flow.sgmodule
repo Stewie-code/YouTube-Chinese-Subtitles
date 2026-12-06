@@ -1,0 +1,11 @@
+#!name=YouTube 自动翻译字幕・繁中全轨准备测试版
+#!desc=在 YouTube 的自动翻译中选择繁體中文。长轨补齐后显示完整繁中，准备期间显示进度。
+#!version=1.0.1-test
+#!arguments=mode:single,debug:translate
+#!arguments-desc=mode 默认 single，长轨补齐后显示译文。dual（原文在上）和 reverse（译文在上）可用于双语。普通轨全失败时 debug=translate 显示诊断，debug=off 保留原轨。
+
+[Script]
+yt-surge-flow-request = type=http-request,pattern=^https:\/\/www\.youtube\.com\/api\/timedtext\?(?:[^#]*&)?(?:tlang|__sryt)=,requires-body=false,timeout=12,engine=jsc,argument=mode={{{mode}}}&debug={{{debug}}},script-path=https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.1/timedtext-flow.js
+
+[MITM]
+hostname = %APPEND% www.youtube.com

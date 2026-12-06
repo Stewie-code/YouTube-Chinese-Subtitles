@@ -1,0 +1,323 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const program = new vm.Script(fs.readFileSync(path.join(__dirname, '../timedtext-flow.js'), 'utf8'));
+const clean = 'https://www.youtube.com/api/timedtext?v=NativeTest1&sig=a%2Fb+z&lang=en&format=srv3';
+
+function nativeFixture(store = new Map()) {
+  let clock = 1_000_000;
+  async function run(url, handler, argument = 'mode=single&debug=off') {
+    const calls = [];
+    const logs = [];
+    const completed = [];
+    const errors = [];
+    const tasks = new Map();
+    let now = 0;
+    let id = 0;
+    let finishedAt = -1;
+
+    function schedule(callback, delay = 0) {
+      tasks.set(++id, { callback, at: now + delay });
+      return id;
+    }
+
+    function send(method) {
+      return (options, callback) => {
+        calls.push({ method, ...options });
+        try {
+          const result = handler(calls.at(-1), now);
+          if (result) schedule(() => callback(null, result, result.body), result.delay);
+        } catch (error) {
+          errors.push(error);
+          schedule(() => callback(error));
+        }
+      };
+    }
+
+    program.runInNewContext({
+      $request: { url, method: 'GET', headers: { 'User-Agent': 'Native fixture', Authorization: 'fixture-only', Cookie: 'test=fixture' } },
+      $argument: argument,
+      $persistentStore: { read: key => store.get(key) ?? null, write: (value, key) => { store.set(key, value); return true; } },
+      $httpClient: { get: send('get'), post: send('post') },
+      $done(output) { completed.push(JSON.parse(JSON.stringify(output))); finishedAt = now; },
+      console: { log(text) { logs.push(text); } },
+      Date: class extends Date { static now() { return clock + now; } },
+      setTimeout: schedule,
+      clearTimeout: timer => tasks.delete(timer)
+    });
+    for (;;) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (!tasks.size) break;
+      const [key, task] = [...tasks].sort(([, a], [, b]) => a.at - b.at)[0];
+      tasks.delete(key);
+      now = task.at;
+      task.callback();
+    }
+    if (errors.length) throw errors[0];
+    assert.equal(completed.length, 1);
+    return { output: completed[0], calls, logs, finishedAt };
+  }
+  run.advance = ms => { clock += ms; };
+  return run;
+}
+
+function srt(count, seconds, asr = false) {
+  const step = Math.floor(seconds * 1000 / count);
+  const parts = Array.from({ length: count }, (_, index) => {
+    const time = index * step;
+    const text = `<s>English cue ${index + 1}</s><s t="300"> with a sample line.</s>`;
+    const content = asr ? text : `English cue ${index + 1} with a sample line.`;
+    return (asr ? `<p t="${time}" w="1" a="1"/>` : '') +
+      `<p t="${time}" d="${step + 120}" w="1">${content}</p>`;
+  });
+  return '<?xml version="1.0"?><timedtext format="3"><head><ws id="1" mh="2"/><wp id="1" ap="6"/>' +
+    '</head><body><w t="0" id="1" wp="1" ws="1"/>' + parts.join('') + '</body></timedtext>';
+}
+
+function replyToGoogle(call, translate, delay = 0) {
+  const form = call.method === 'post' ? new URLSearchParams(call.body) : new URL(call.url).searchParams;
+  const marks = [...form.get('q').matchAll(/〔(\d+)〕English cue (\d+)/g)];
+  const lines = marks.map(([_, id, cue]) => {
+    const text = translate(cue);
+    return text ? [`〔${id}〕${text}`] : null;
+  }).filter(Boolean);
+  return { statusCode: 200, delay, body: JSON.stringify([lines]) };
+}
+
+async function redirect(run, url) {
+  const first = await run(url, () => { throw new Error('The redirect must not make an HTTP request'); });
+  assert.equal(first.output.response.status, 302);
+  return first.output.response.headers.Location;
+}
+
+test('concurrent language selections remain associated with their own clean source response', async () => {
+  const store = new Map();
+  const run = nativeFixture(store);
+  const first = await redirect(run, clean + '&tlang=zh-Hant');
+  const second = await redirect(run, clean + '&tlang=es');
+  assert.notEqual(first, second);
+  assert.ok(first.startsWith(clean + '&__sryt='));
+  assert.ok(!second.includes('tlang='));
+
+  const ordinary = await run(clean, () => { throw new Error('Ordinary English CC is unmodified'); });
+  assert.deepEqual(ordinary.output, {});
+
+  function serve(target, text) {
+    return call => {
+      assert.equal(call.policy, 'DIRECT');
+      assert.doesNotMatch(JSON.stringify(call), /fixture-only|test=fixture/);
+      if (call.method === 'get' && call.url === clean) return { statusCode: 200, body: srt(3, 12), delay: 1000 };
+      assert.ok(call.url.endsWith('&tl=' + target), call.url);
+      return replyToGoogle(call, cue => text + cue, 1400);
+    };
+  }
+
+  const [spanish, chinese] = await Promise.all([run(second, serve('es', 'Español ')), run(first, serve('zh-TW', '繁體字幕 '))]);
+  for (const [result, text] of [[spanish, 'Español '], [chinese, '繁體字幕 ']]) {
+    assert.equal(result.output.response.status, 200);
+    assert.equal(result.output.response.headers['X-YT-Surge-Flow'], 'translated; long=0; cues=3/3');
+    assert.ok(result.output.response.body.includes(text + '1'));
+    assert.doesNotMatch(result.output.response.body, /English cue/);
+    assert.equal(result.calls.length, 2);
+  }
+  const reused = await run(await redirect(run, clean.replace('a%2Fb+z', 'newSignature') + '&tlang=zh-Hant'), call => {
+    assert.equal(call.method, 'get');
+    return { statusCode: 200, body: srt(3, 12) };
+  });
+  assert.equal(reused.calls.length, 1);
+  assert.match(reused.logs.at(-1), /cached=3 translated=3/);
+  const spanishReused = await run(await redirect(run, clean + '&tlang=es'), call => {
+    assert.equal(call.method, 'get');
+    return { statusCode: 200, body: srt(3, 12) };
+  });
+  assert.equal(spanishReused.calls.length, 1);
+  assert.match(spanishReused.output.response.body, /Español /);
+  assert.doesNotMatch(JSON.stringify([...store.values()]), /newSignature|NativeTest1|test=fixture/);
+});
+
+test('mismatched and already consumed redirect tokens cannot translate another request', async () => {
+  const run = nativeFixture();
+  const token = await redirect(run, clean + '&tlang=zh-Hant');
+  const forgery = token.replace('NativeTest1', 'NativeTest2');
+  const result = await run(forgery, () => { throw new Error('Invalid flow must not make a source subrequest'); });
+  assert.deepEqual(result.output, { url: clean.replace('NativeTest1', 'NativeTest2') });
+  await run(token, call => call.url === clean ? { status: 200, body: srt(1, 4) } : replyToGoogle(call, () => '繁體字幕'));
+  const replay = await run(token, () => { throw new Error('Consumed flow must not make a source subrequest'); });
+  assert.deepEqual(replay.output, { url: clean });
+});
+
+test('a short partial track reloads at most three times and retains original text for the missing cue', async () => {
+  const run = nativeFixture();
+  let location = await redirect(run, clean + '&tlang=zh-Hant');
+  for (let round = 0; round < 4; round++) {
+    let firstCue;
+    const result = await run(location, call => {
+      if (call.url === clean) return { statusCode: 200, body: srt(5, 25) };
+      return replyToGoogle(call, cue => (firstCue ??= cue) === cue ? '譯文 ' + cue : null);
+    });
+    if (round < 3) {
+      assert.equal(result.output.response.status, 302);
+      assert.match(result.logs.at(-1), new RegExp(`result=reload attempt=${round + 1}`));
+      location = result.output.response.headers.Location;
+    } else {
+      assert.equal(result.output.response.status, 200);
+      assert.match(result.output.response.body, /譯文 4/);
+      assert.match(result.output.response.body, /English cue 5/);
+    }
+  }
+});
+
+test('incomplete long single-language tracks show preparation progress at seven seconds without English gaps or reload', async t => {
+  for (const [count, durationSeconds] of [[959, 86 * 60], [1716, 5189]]) {
+    const run = nativeFixture();
+    const source = clean + '&kind=asr';
+    const location = await redirect(run, source + '&tlang=zh-Hant');
+    let posts = 0;
+    const result = await run(location, call => {
+      if (call.url === source) return { statusCode: 200, body: srt(count, durationSeconds, true), delay: 1400 };
+      if (call.method === 'get') return undefined;
+      posts++;
+      assert.ok(call.body.length <= 16_002);
+      if ([2, 4, 5].includes(posts)) return replyToGoogle(call, cue => '繁體字幕 ' + cue, 1500);
+      return undefined;
+    });
+
+    assert.equal(result.output.response.status, 200);
+    const ready = Number(result.output.response.headers['X-YT-Surge-Flow'].match(/preparing; long=1; cues=(\d+)\//)[1]);
+    assert.ok(ready > 0 && ready < count);
+    assert.match(result.output.response.body, new RegExp(`繁中字幕準備中 ${ready}/${count}`));
+    assert.doesNotMatch(result.output.response.body, /English cue|繁體字幕 \d/);
+    assert.equal(result.finishedAt, 8400);
+    assert.ok(posts <= 24);
+    t.diagnostic(`${count} cues: ${ready} ready with timeouts. Preparing at seven seconds after the source response.`);
+  }
+});
+
+test('cold 1716-cue track writes every original cue in one pass when all eight POSTs succeed', async t => {
+  const run = nativeFixture();
+  const source = clean + '&kind=asr';
+  const original = srt(1716, 5189, true);
+  const location = await redirect(run, source + '&tlang=zh-Hant');
+  const result = await run(location, call => call.url === source ? { statusCode: 200, body: original, delay: 1400 } :
+    replyToGoogle(call, cue => '繁體字幕 ' + cue, 1500));
+  assert.equal(result.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+  const order = Array.from(result.output.response.body.matchAll(/繁體字幕 (\d+)/g), hit => Number(hit[1]));
+  assert.deepEqual(order, Array.from({ length: 1716 }, (_, i) => i + 1));
+  assert.doesNotMatch(result.output.response.body, /English cue|繁中字幕準備中/);
+  assert.equal(result.calls.filter(call => call.method === 'post').length, 8);
+  assert.equal(result.finishedAt, 4400);
+  assert.match(result.output.response.body, /<wp[^>]* ap="7" ah="50" av="100" rc="2" cc="80"/);
+  t.diagnostic('Cold 1716/1716 in 4400 modeled ms from the source request, including 1400 ms for the source.');
+});
+
+test('the repeated timeout fixture that stalled the old tail now reaches 1716/1716', async t => {
+  const run = nativeFixture();
+  const original = srt(1716, 5189, true);
+  const progress = [];
+  for (let round = 0; round < 8; round++) {
+    run.advance(40_000);
+    const source = clean.replace('a%2Fb+z', 'signed' + round) + '&kind=asr';
+    let posts = 0;
+    const result = await run(await redirect(run, source + '&tlang=zh-Hant'), call => {
+      if (call.url === source) return { statusCode: 200, body: original, delay: 1400 };
+      if (call.method === 'get') return undefined;
+      posts++;
+      if ([2, 4, 5].includes(posts)) return replyToGoogle(call, cue => '繁體字幕 ' + cue, 1500);
+      return undefined;
+    });
+    const tag = result.output.response.headers['X-YT-Surge-Flow'];
+    const ready = Number(tag.match(/cues=(\d+)\/1716/)[1]);
+    assert.ok(ready >= (progress.at(-1) || 0), tag);
+    assert.ok(posts <= 24);
+    assert.ok(result.finishedAt <= 8400);
+    progress.push(ready);
+    if (ready === 1716) {
+      assert.match(tag, /^translated;/);
+      assert.equal([...result.output.response.body.matchAll(/繁體字幕 /g)].length, 1716);
+      assert.doesNotMatch(result.output.response.body, /English cue/);
+      break;
+    }
+    assert.match(tag, /^preparing;/);
+    assert.doesNotMatch(result.output.response.body, /English cue|繁體字幕 \d/);
+  }
+  t.diagnostic('Ready cues after each fresh request: ' + progress.join(' → '));
+  assert.equal(progress.at(-1), 1716, progress.join(','));
+  const source = clean.replace('a%2Fb+z', 'freshAfterPreparation') + '&kind=asr';
+  const replay = await run(await redirect(run, source + '&tlang=zh-Hant'), call => {
+    assert.equal(call.url, source);
+    return { statusCode: 200, body: original, delay: 1400 };
+  });
+  assert.equal(replay.calls.length, 1);
+  assert.equal(replay.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+});
+
+test('a 413 splits the oversized POST without repeating its form or issuing a GET', async () => {
+  const run = nativeFixture();
+  const source = clean + '&kind=asr';
+  const original = srt(1716, 5189, true);
+  const result = await run(await redirect(run, source + '&tlang=zh-Hant'), call => {
+    if (call.url === source) return { status: 200, body: original, delay: 1400 };
+    assert.equal(call.method, 'post');
+    if (call.body.length > 8200) return { status: 413, delay: 100 };
+    return replyToGoogle(call, cue => '繁體字幕 ' + cue, 550);
+  });
+  assert.equal(result.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+  assert.ok(result.calls.filter(call => call.method === 'post').length <= 24);
+  assert.match(result.logs.at(-1), /get=0 splits=[1-9]/);
+});
+
+test('a Retry-After pause stops new Google requests across fresh playback requests', async () => {
+  const run = nativeFixture();
+  const source = clean + '&kind=asr';
+  const original = srt(1716, 5189, true);
+  const start = () => redirect(run, source + '&tlang=zh-Hant');
+  const first = await run(await start(), call => call.url === source ? { status: 200, body: original } :
+    { status: 429, headers: { 'Retry-After': '120' } });
+  assert.equal(first.calls.length, 5);
+  assert.match(first.logs.at(-1), /pause_s=120/);
+  run.advance(61_000);
+  const paused = await run(await start(), call => {
+    assert.equal(call.url, source);
+    return { status: 200, body: original };
+  });
+  assert.equal(paused.calls.length, 1);
+  assert.match(paused.output.response.body, /翻譯服務暫時限流/);
+  assert.match(paused.logs.at(-1), /pause_s=59/);
+  run.advance(60_000);
+  const resumed = await run(await start(), call => call.url === source ? { status: 200, body: original } :
+    replyToGoogle(call, cue => '繁體字幕 ' + cue));
+  assert.equal(resumed.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+});
+
+test('total Google failure follows the single-mode diagnostic setting while ordinary CC is untouched', async () => {
+  for (const debug of ['translate', 'off']) {
+    const run = nativeFixture();
+    const original = srt(2, 6);
+    const location = await redirect(run, clean + '&tlang=zh-Hant');
+    const failed = await run(location, call => call.url === clean ? { status: 200, body: original } : { status: 429 },
+      'mode=single&debug=' + debug);
+    if (debug === 'translate') assert.match(failed.output.response.body, /Google 翻译服务限制了此请求/);
+    else assert.equal(failed.output.response.body, original);
+    assert.deepEqual((await run(clean, () => { throw Error('Unexpected subrequest'); })).output, {});
+  }
+});
+
+test('ordinary tracks use the four-POST window, 12000 form limit and bounded short GET fallback', async () => {
+  const run = nativeFixture();
+  const original = srt(700, 2400).replace(/ with a sample line\./g, ' with' + ' more context'.repeat(15) + '.');
+  assert.ok(original.length < 240000);
+  const location = await redirect(run, clean + '&tlang=zh-Hant');
+  const result = await run(location, call => call.url === clean ? { status: 200, body: original, delay: 900 } : undefined);
+  const posts = result.calls.filter(call => call.method === 'post');
+  const fallback = result.calls.slice(1).filter(call => call.method === 'get');
+  assert.equal(posts.length, 4);
+  assert.ok(posts.every(call => call.body.length <= 12002));
+  assert.ok(fallback.length > 0 && fallback.length <= 8);
+  assert.ok(fallback.every(call => new URL(call.url).searchParams.get('q') && call.url.split('&q=')[1].length <= 5000));
+  assert.equal(result.output.response.body, original);
+  assert.equal(result.finishedAt, 8400);
+  assert.match(result.logs.at(-1), /result=source long=0/);
+});
