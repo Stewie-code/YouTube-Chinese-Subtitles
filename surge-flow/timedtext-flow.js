@@ -1,4 +1,4 @@
-/* Shadowrocket native timedtext flow 1.0.3. Behaviour reference: yt-autotrans 8c1720f. */
+/* Shadowrocket native timedtext flow 1.0.4. Behaviour reference: yt-autotrans 8c1720f. */
 (function () {
   "use strict";
 
@@ -19,6 +19,8 @@
   const LONG_GET_LIMIT = 8;
   const LONG_GET_WORKERS = 2;
   const LONG_WORKERS = 4;
+  const SINGLE_CUE_LIMIT = 3;
+  const PLAYABLE_COVERAGE = 0.99;
   const GOOGLE = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t";
   const REDIRECT_HEADERS = { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" };
   const simplifyText = typeof simplifyCaptionText === "function" ? simplifyCaptionText : null;
@@ -32,7 +34,7 @@
   }
 
   function log(text) {
-    console.log("[YT Surge Flow 1.0.3] " + text);
+    console.log("[YT Surge Flow 1.0.4] " + text);
   }
 
   function fingerprint(value) {
@@ -233,7 +235,7 @@
       const expires = Math.min(state.expires, Date.now() + REPLAY_TTL);
       const snapshot = replySnapshot(reply);
       const receipt = snapshot.body.length <= INLINE_REPLAY_LIMIT ? { inline: snapshot } : summary;
-      if (!receipt.inline && summary.full && snapshot.body.length <= CACHE_LIMIT - 512) {
+      if (!receipt.inline && (summary.full || summary.playablePartial) && snapshot.body.length <= CACHE_LIMIT - 512) {
         writeStore(COMPLETE_REPLAY_KEY, { token: state.token, sourceKey: state.sourceKey, expires, response: snapshot });
       }
       writeStore(key, { ...state, phase: "finished", owner: undefined, expires, receipt });
@@ -255,11 +257,13 @@
       log("replay=inline");
       return complete({ response: receipt.inline });
     }
-    if (!receipt.full) return complete(progressResponse(receipt.ready, receipt.total, false, "preparing", simplified));
+    if (!receipt.full && !receipt.playablePartial) {
+      return complete(progressResponse(receipt.ready, receipt.total, false, "preparing", simplified));
+    }
 
     const stored = readStore(COMPLETE_REPLAY_KEY);
     if (stored?.token === state.token && stored.sourceKey === state.sourceKey && stored.expires > Date.now()) {
-      log("replay=complete_body");
+      log(receipt.playablePartial ? "replay=partial_body" : "replay=complete_body");
       return complete({ response: stored.response });
     }
     const replays = state.replays || 0;
@@ -275,15 +279,18 @@
         for (const cue of track.cues) {
           if (translations.has(cue.text)) continue;
           const value = receipt.fromSource ? cue.text : saved.get(fingerprint(cue.text));
-          if (!value) break;
-          translations.set(cue.text, value);
+          if (value) translations.set(cue.text, value);
         }
         const paragraphs = [...track.paragraphs.values()].filter(paragraph => paragraph.items.length);
         const ready = paragraphs.filter(p => p.items.every(item => translations.has(item.text))).length;
-        if (ready === paragraphs.length && ready === receipt.total) {
-          log("replay=complete_cache");
-          const tag = `translated; long=${receipt.long}; cues=${ready}/${paragraphs.length}`;
-          return finishIntent(claimed, sourceResponse(source, render(track, translations, receipt.options, ""), tag), receipt);
+        const translated = track.cues.filter(cue => translations.has(cue.text)).length;
+        const full = translated === track.cues.length;
+        if (paragraphs.length === receipt.total && ready >= receipt.ready && (full ||
+            (receipt.playablePartial && isPlayablePartial(ready, paragraphs.length, translated, track.cues.length)))) {
+          log(full ? "replay=complete_cache" : "replay=partial_cache");
+          const tag = `${full ? "translated" : "partial"}; long=${receipt.long}; cues=${ready}/${paragraphs.length}`;
+          const summary = { ...receipt, full, playablePartial: !full, ready };
+          return finishIntent(claimed, sourceResponse(source, render(track, translations, receipt.options, ""), tag), summary);
         }
       }
     } catch (_) {
@@ -430,7 +437,8 @@
         if (!diagnostic && options.mode === "reverse") text = text + "\n" + item.text;
         pieces.push('<p' + item.attrs + '><s ac="0">' + escapeText(text) + '</s></p>');
       }
-      return pieces.length ? pieces.join("") : original;
+      if (!pieces.length && !options.simplified) return original;
+      return pieces.join("");
     });
     let prefix = track.xml[1];
     if (track.asr) {
@@ -519,12 +527,21 @@
     return batches;
   }
 
-  function extractTranslations(body, items, strict) {
+  function extractTranslations(body, items, { strict = false, unmarked = false } = {}) {
     if (typeof body !== "string" || !body.trim()) return { kind: "empty" };
     try {
       const rows = JSON.parse(body)[0];
       if (!Array.isArray(rows)) return { kind: "parse" };
       const combined = rows.map(row => typeof row?.[0] === "string" ? row[0] : "").join("");
+      if (unmarked) {
+        const translated = cleanText(combined);
+        if (!translated) return { kind: "empty" };
+        const comparable = text => cleanText(text).replace(/\s+/g, " ").toLowerCase();
+        if (/[a-z]/i.test(translated) && comparable(translated) === comparable(items[0].text)) {
+          return { kind: "unchanged" };
+        }
+        return { kind: "ok", result: new Map([[items[0].text, translated]]) };
+      }
       const markers = Array.from(combined.matchAll(/[〔【［\[]\s*(\d+)\s*[〕】］\]]/g));
       const expected = new Map(items.map((item, index) => [item.id, index]));
       const order = markers.map(hit => expected.get(Number(hit[1])));
@@ -554,7 +571,7 @@
     return Number.isFinite(until) && until > Date.now() ? until : 0;
   }
 
-  function googleRequest(method, options, items, deadline, strict = false) {
+  function googleRequest(method, options, items, deadline, parsing) {
     return new Promise(resolve => {
       const time = Math.min(4_000, deadline - Date.now());
       if (time <= 0) return resolve({ kind: "timeout" });
@@ -574,7 +591,7 @@
           if ([405, 415, 501].includes(status)) return resolve({ kind: "method" });
           if ([408, 500, 502, 503, 504].includes(status)) return resolve({ kind: "server" });
           if (status !== 200) return resolve({ kind: "http" });
-          resolve(extractTranslations(body, items, strict));
+          resolve(extractTranslations(body, items, parsing));
         });
       } catch (_) {
         clearTimeout(timer);
@@ -608,7 +625,13 @@
   }
 
   function recoverable(kind) {
-    return ["timeout", "network", "server", "size", "parse", "markers", "empty", "partial"].includes(kind);
+    return ["timeout", "network", "server", "size", "parse", "markers", "empty", "partial", "unchanged"].includes(kind);
+  }
+
+  function isPlayablePartial(ready, total, translated, cues) {
+    const missing = cues - translated;
+    return missing > 0 && missing <= SINGLE_CUE_LIMIT &&
+      ready / total >= PLAYABLE_COVERAGE && translated / cues >= PLAYABLE_COVERAGE;
   }
 
   function runLongJobs(batches, { active, translate, accept, url, deadline, counts }) {
@@ -638,7 +661,7 @@
           const query = "q=" + encodeURIComponent(markTranslation(items));
           const options = post ? { url, headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" }, body: query }
             : { url: url + "&" + query };
-          const outcome = await googleRequest(job.method, options, items, deadline, true);
+          const outcome = await googleRequest(job.method, options, items, deadline, { strict: true });
           accept(outcome);
           if (!active() || outcome.kind === "ok" || !post) return;
 
@@ -742,8 +765,9 @@
     }
 
     const cached = track.cues.filter(cue => translations.has(cue.text)).length;
-    const postSize = longTrack ? Math.min(16_000, Math.max(2_000, Number(previous?.postSize) || 16_000)) : 12_000;
-    const batches = batchBySize(items, postSize, 24);
+    const maxPostSize = longTrack ? 16_000 : 12_000;
+    const postSize = longTrack ? Math.min(maxPostSize, Math.max(2_000, Number(previous?.postSize) || maxPostSize)) : maxPostSize;
+    const batches = simplified && items.length <= SINGLE_CUE_LIMIT ? [] : batchBySize(items, postSize, 24);
     if (longTrack && cached) useAllWorkers(batches);
     const url = GOOGLE + "&sl=" + encodeURIComponent(translationLanguage(state.source)) + "&tl=" + encodeURIComponent(translationLanguage(state.target));
     const failures = new Set();
@@ -786,26 +810,29 @@
       if (timedOut) failures.add("timeout");
       const translated = track.cues.filter(cue => translations.has(cue.text)).length;
       const missing = track.cues.length - translated;
+      const paragraphs = [...track.paragraphs.values()].filter(paragraph => paragraph.items.length);
+      const ready = paragraphs.filter(paragraph => paragraph.items.every(item => translations.has(item.text))).length;
+      const playablePartial = simplified && isPlayablePartial(ready, paragraphs.length, translated, track.cues.length);
       const added = translated - cached;
       const retrySmaller = longTrack && !!missing && !blocked && (failures.has("size") ||
         (added === 0 && [...failures].some(recoverable)));
       const nextSize = retrySmaller ? Math.max(2_000, Math.floor(postSize / 2)) : postSize;
       const savedNew = (added > 0 || nextSize !== postSize) && saveCache(cache, translations, fingerprints, longTrack ? nextSize : undefined);
-      if (!longTrack && savedNew && missing && state.reloads < 3 && Date.now() - state.started < RELOAD_TTL) {
+      if (!longTrack && savedNew && missing && !playablePartial && state.reloads < 3 && Date.now() - state.started < RELOAD_TTL) {
         const reloads = state.reloads + 1;
         if (writeStore(key, { ...state, phase: "redirect", reloads, owner: undefined })) {
           log(`result=reload attempt=${reloads} translated=${translated} total=${track.cues.length}`);
           return complete({ response: redirect(redirectUrl(request.clean, state.token)) });
         }
       }
-      const paragraphs = [...track.paragraphs.values()].filter(paragraph => paragraph.items.length);
-      const ready = paragraphs.filter(paragraph => paragraph.items.every(item => translations.has(item.text))).length;
       const paused = Math.max(0, Math.ceil((pauseUntil - Date.now()) / 1000));
       const diagnostic = translated === 0 && options.diagnostics && failures.size ? diagnosticText(failures) : "";
-      const result = !missing ? "translated" : fullTrackRequired ? "preparing" : diagnostic ? "diagnostic" : translated ? "partial" : "source";
+      const result = !missing ? "translated" : fullTrackRequired && !playablePartial ? "preparing" :
+        diagnostic ? "diagnostic" : translated ? "partial" : "source";
       log(`result=${result} long=${Number(longTrack)} cues=${track.cues.length} cached=${cached} translated=${translated} ` +
         `missing=${missing} ready=${ready}/${paragraphs.length} post=${counts.post} get=${counts.get} ` +
-        `splits=${counts.splits} retries=${counts.retries} pause_s=${paused}` + (simplified ? " output=hans" : ""));
+        `splits=${counts.splits} retries=${counts.retries} pause_s=${paused}` + (simplified ? " output=hans" : "") +
+        (simplified && missing && failures.size ? ` failures=${[...failures].join(",")}` : ""));
       if (result === "source") return finishIntent(intent, sourceResponse(source));
       const tag = `${result}; long=${Number(longTrack)}; cues=${ready}/${paragraphs.length}`;
       if (result === "preparing") {
@@ -813,7 +840,7 @@
       }
       try {
         finishIntent(intent, sourceResponse(source, render(track, translations, options, diagnostic), tag),
-          { full: result === "translated", ready, total: paragraphs.length, options, long: Number(longTrack) });
+          { full: result === "translated", playablePartial, ready, total: paragraphs.length, options, long: Number(longTrack) });
       } catch (_) {
         finishIntent(intent, fullTrackRequired ? progressResponse(0, paragraphs.length, paused, "prepare_error", simplified) : sourceResponse(source));
       }
@@ -827,15 +854,46 @@
         const post = await googleRequest("post", {
           url, headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" },
           body: "q=" + encodeURIComponent(markTranslation(batch))
-        }, batch, deadline, simplified);
+        }, batch, deadline, { strict: simplified });
         accept(post);
         if (!active() || post.result) return;
         const parts = batchBySize(batch, 5_000, 8);
         await eachConcurrent(parts, 2, active, async part => {
           counts.get++;
-          accept(await googleRequest("get", { url: url + "&q=" + encodeURIComponent(markTranslation(part)) }, part, deadline, simplified));
+          accept(await googleRequest("get", { url: url + "&q=" + encodeURIComponent(markTranslation(part)) }, part, deadline,
+            { strict: simplified }));
         });
       });
+    }
+    if (simplified && active()) {
+      const pending = items.filter(item => !translations.has(item.text));
+      if (pending.length <= SINGLE_CUE_LIMIT) {
+        await eachConcurrent(pending, LONG_GET_WORKERS, active, async item => {
+          let query;
+          try {
+            query = "q=" + encodeURIComponent(item.text);
+          } catch (_) {
+            failures.add("parse");
+            return;
+          }
+          if (query.length > maxPostSize) {
+            failures.add("size");
+            return;
+          }
+          const parsing = { unmarked: true };
+          if (counts.post < LONG_POST_LIMIT) {
+            counts.post++;
+            const outcome = await googleRequest("post", {
+              url, headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" }, body: query
+            }, [item], deadline, parsing);
+            accept(outcome);
+            if (!recoverable(outcome.kind) && outcome.kind !== "method") return;
+          }
+          if (!active() || counts.get >= LONG_GET_LIMIT || query.length > 5_000) return;
+          counts.get++;
+          accept(await googleRequest("get", { url: url + "&" + query }, [item], deadline, parsing));
+        });
+      }
     }
     finish(false);
   }

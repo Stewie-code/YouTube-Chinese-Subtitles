@@ -312,6 +312,84 @@ test('Hant preparation and the same-marker replay display only simplified progre
   assert.deepEqual(repeated.output, first.output);
 });
 
+test('a single missing Hant cue can be translated on its own and never blocks a nearly complete track', async () => {
+  const store = new Map();
+  const hans = nativeFixture(store, hansProgram);
+  const total = 674;
+  const duration = 1651;
+  const missing = 412;
+  const missingText = `English cue ${missing} with [2026].`;
+  const missingTime = (missing - 1) * Math.floor(duration * 1000 / total);
+  const original = srt(total, duration).replace(`English cue ${missing} with a sample line.`, missingText);
+  const target = clean + '&tlang=zh-Hant';
+  const marker = await redirect(hans, target);
+  const individualAttempts = [];
+  const partial = await hans(marker, call => {
+    if (call.url === clean) return { status: 200, body: original };
+    const form = call.method === 'post' ? new URLSearchParams(call.body) : new URL(call.url).searchParams;
+    if (form.get('q') === missingText) {
+      individualAttempts.push(call.method);
+      const body = call.method === 'post' ? '[[]]' : JSON.stringify([[[missingText]]]);
+      return { status: 200, body };
+    }
+    assert.doesNotMatch(form.get('q'), /\[2026\]/);
+    return replyToGoogle(call, cue => '歡迎收看繁體影片 ' + cue);
+  });
+  assert.deepEqual(individualAttempts, ['post', 'get']);
+  assert.equal(partial.output.response.headers['X-YT-Surge-Flow'], 'partial; long=0; cues=673/674');
+  assert.match(partial.logs.at(-1), /failures=empty,unchanged$/);
+  assert.equal([...partial.output.response.body.matchAll(/欢迎收看繁体影片 /g)].length, 673);
+  assert.doesNotMatch(partial.output.response.body, /English cue|准备中/);
+  assert.ok(!partial.output.response.body.includes(`<p t="${missingTime}"`));
+
+  const replayed = await hans(marker, () => { throw new Error('Playable partial track should be replayed immediately'); });
+  assert.deepEqual(replayed.output, partial.output);
+  assert.match(replayed.logs.at(-1), /replay=partial_body/);
+  store.delete('yt-sr-flow-complete-replay-1');
+  const rebuilt = await hans(marker, call => {
+    assert.equal(call.url, clean);
+    return { status: 200, body: original };
+  });
+  assert.deepEqual(rebuilt.output, partial.output);
+  assert.match(rebuilt.logs.at(-1), /replay=partial_cache/);
+
+  const limited = await hans(await redirect(hans, target), call => {
+    if (call.url === clean) return { status: 200, body: original };
+    assert.equal(call.method, 'post');
+    return { status: 429, headers: { 'Retry-After': '120' } };
+  });
+  assert.deepEqual(limited.output, partial.output);
+  assert.match(limited.logs.at(-1), /post=1 get=0.*pause_s=120/);
+  hans.advance(121_000);
+
+  const complete = await hans(await redirect(hans, target), call => {
+    if (call.url === clean) return { status: 200, body: original };
+    assert.equal(call.method, 'post');
+    assert.equal(new URLSearchParams(call.body).get('q'), missingText);
+    return { status: 200, body: JSON.stringify([[['這是單句譯文 [2026]']]]) };
+  });
+  assert.equal(complete.output.response.headers['X-YT-Surge-Flow'], 'translated; long=0; cues=674/674');
+  assert.match(complete.logs.at(-1), /cached=673 translated=674 missing=0 ready=674\/674 post=1 get=0/);
+  assert.match(complete.output.response.body, new RegExp(`<p t="${missingTime}"[^>]*><s ac="0">这是单句译文 \\[2026\\]<\\/s>`));
+  assert.doesNotMatch(complete.output.response.body, /English cue|准备中/);
+});
+
+test('the Simplified route needs both 99 percent coverage and no more than three missing cues', async () => {
+  for (const [total, missing] of [[100, 2], [674, 4], [500, 3]]) {
+    const hans = nativeFixture(new Map(), hansProgram);
+    const original = srt(total, 1651);
+    const serve = call => {
+      if (call.url === clean) return { status: 200, body: original };
+      return replyToGoogle(call, cue => Number(cue) <= total - missing ? '繁體譯文 ' + cue : '', 0, true);
+    };
+    const first = await hans(await redirect(hans, clean + '&tlang=zh-Hant'), serve);
+    const result = first.output.response.status === 302 ? await hans(first.output.response.headers.Location, serve) : first;
+    const kind = total === 500 ? 'partial' : 'preparing';
+    assert.equal(result.output.response.headers['X-YT-Surge-Flow'], `${kind}; long=0; cues=${total - missing}/${total}`);
+    assert.doesNotMatch(result.output.response.body, /English cue/);
+  }
+});
+
 test('a matching Traditional source can be converted locally at its original times', async () => {
   const hans = nativeFixture(new Map(), hansProgram);
   const original = clean.replace('lang=en', 'lang=zh-Hant');
