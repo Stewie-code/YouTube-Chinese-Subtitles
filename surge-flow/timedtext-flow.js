@@ -1,4 +1,4 @@
-/* Shadowrocket native timedtext flow 1.0.1. Behaviour reference: yt-autotrans 8c1720f. */
+/* Shadowrocket native timedtext flow 1.0.2. Behaviour reference: yt-autotrans 8c1720f. */
 (function () {
   "use strict";
 
@@ -6,6 +6,10 @@
   const SLOT_COUNT = 32;
   const INTENT_TTL = 120_000;
   const RELOAD_TTL = 60_000;
+  const REPLAY_TTL = 30_000;
+  const INLINE_REPLAY_LIMIT = 4_096;
+  const COMPLETE_REPLAY_KEY = "yt-sr-flow-complete-replay-1";
+  const MAX_REPLAY_SOURCE_REQUESTS = 2;
   const CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
   const CACHE_LIMIT = 180_000;
   const MAX_BODY = 10_485_760;
@@ -26,7 +30,7 @@
   }
 
   function log(text) {
-    console.log("[YT Surge Flow 1.0.1] " + text);
+    console.log("[YT Surge Flow 1.0.2] " + text);
   }
 
   function fingerprint(value) {
@@ -87,14 +91,28 @@
     return "yt-sr-flow-intent-1-" + slot;
   }
 
-  function readIntent(token, clean, phase) {
+  function readIntent(token, clean) {
     const match = /^(\d{1,2})\.[a-z0-9]{12,36}$/.exec(token || "");
     if (!match || Number(match[1]) >= SLOT_COUNT) return null;
     const key = slotKey(Number(match[1]));
     const state = readStore(key);
-    if (state?.token !== token || state.phase !== phase || !(state.expires > Date.now()) ||
+    if (state?.token !== token || !(state.expires > Date.now()) ||
         state.sourceKey !== fingerprint(clean)) return null;
     return { key, state };
+  }
+
+  function ownsIntent({ key, state }) {
+    const current = readStore(key);
+    return current?.token === state.token && current.owner === state.owner && current.phase === state.phase && current.expires > Date.now();
+  }
+
+  function claimIntent({ key, state }, phase, changes = {}) {
+    const current = readStore(key);
+    if (current?.token !== state.token || current.phase !== state.phase || current.owner !== state.owner ||
+        !(current.expires > Date.now())) return null;
+    const claimed = { key, state: { ...current, ...changes, phase, owner: Math.random().toString(36).slice(2) } };
+    if (!writeStore(key, claimed.state) || !ownsIntent(claimed)) return null;
+    return claimed;
   }
 
   function allocateIntent(request) {
@@ -149,19 +167,25 @@
     });
   }
 
+  function rejectReplay() {
+    log("replay=rejected");
+    return complete({ response: { status: 410, headers: REDIRECT_HEADERS, body: "" } });
+  }
+
   async function onRequest(request) {
     if (request.token !== undefined) {
-      const intent = readIntent(request.token, request.clean, "redirect");
-      if (!intent || request.target !== undefined) return complete({ url: request.clean });
-      intent.state.phase = "working";
-      if (!writeStore(intent.key, intent.state)) return complete({ url: request.clean });
+      const saved = readIntent(request.token, request.clean);
+      if (!saved || request.target !== undefined) return rejectReplay();
+      if (saved.state.phase !== "redirect") return replayIntent(request, saved);
+      const intent = claimIntent(saved, "working");
+      if (!intent) return pendingReply();
       const source = await fetchSource(request.clean);
+      if (!ownsIntent(intent)) return pendingReply();
       log(`source=${source.status}`);
       try {
         await onSourceResponse(request, intent, source);
       } catch (_) {
-        writeStore(intent.key, null);
-        complete(sourceResponse(source));
+        finishIntent(intent, progressResponse());
       }
       return;
     }
@@ -181,6 +205,81 @@
   function readOptions() {
     const values = typeof $argument === "string" ? Object.fromEntries($argument.split("&").map(pair => pair.split("="))) : {};
     return { mode: ["dual", "reverse"].includes(values.mode) ? values.mode : "single", diagnostics: values.debug !== "off" };
+  }
+
+  function replySnapshot({ response }) {
+    const headers = { "Cache-Control": "no-store" };
+    for (const name of ["Content-Type", "X-YT-Surge-Flow", "Access-Control-Allow-Origin"]) {
+      const value = headerValue(response.headers, name);
+      if (value !== undefined) headers[name] = value;
+    }
+    return { status: response.status, headers, body: response.body };
+  }
+
+  function finishIntent(intent, reply, summary = {}) {
+    if (ownsIntent(intent)) {
+      const { key, state } = intent;
+      const expires = Math.min(state.expires, Date.now() + REPLAY_TTL);
+      const snapshot = replySnapshot(reply);
+      const receipt = snapshot.body.length <= INLINE_REPLAY_LIMIT ? { inline: snapshot } : summary;
+      if (!receipt.inline && summary.full && snapshot.body.length <= CACHE_LIMIT - 512) {
+        writeStore(COMPLETE_REPLAY_KEY, { token: state.token, sourceKey: state.sourceKey, expires, response: snapshot });
+      }
+      writeStore(key, { ...state, phase: "finished", owner: undefined, expires, receipt });
+    }
+    return complete(reply);
+  }
+
+  function pendingReply(summary) {
+    log("replay=working");
+    return complete(summary?.full ? progressResponse() : progressResponse(summary?.ready, summary?.total));
+  }
+
+  async function replayIntent(request, intent) {
+    const { state } = intent;
+    const receipt = state.receipt || {};
+    if (state.phase !== "finished") return pendingReply(receipt);
+    if (receipt.inline) {
+      log("replay=inline");
+      return complete({ response: receipt.inline });
+    }
+    if (!receipt.full) return complete(progressResponse(receipt.ready, receipt.total));
+
+    const stored = readStore(COMPLETE_REPLAY_KEY);
+    if (stored?.token === state.token && stored.sourceKey === state.sourceKey && stored.expires > Date.now()) {
+      log("replay=complete_body");
+      return complete({ response: stored.response });
+    }
+    const replays = state.replays || 0;
+    if (replays >= MAX_REPLAY_SOURCE_REQUESTS) return complete(progressResponse());
+    const claimed = claimIntent(intent, "replaying", { replays: replays + 1 });
+    if (!claimed) return pendingReply(receipt);
+    try {
+      const source = await fetchSource(request.clean);
+      const track = source.status === 200 ? parseTrack(source.body, request) : null;
+      if (track?.cues.length) {
+        const saved = cacheEntries(captionCache(request, state));
+        const translations = new Map();
+        for (const cue of track.cues) {
+          if (translations.has(cue.text)) continue;
+          const value = saved.get(fingerprint(cue.text));
+          if (!value) break;
+          translations.set(cue.text, value);
+        }
+        const paragraphs = [...track.paragraphs.values()].filter(paragraph => paragraph.items.length);
+        const ready = paragraphs.filter(p => p.items.every(item => translations.has(item.text))).length;
+        if (ready === paragraphs.length && ready === receipt.total) {
+          log("replay=complete_cache");
+          const tag = `translated; long=${receipt.long}; cues=${ready}/${paragraphs.length}`;
+          return finishIntent(claimed, sourceResponse(source, render(track, translations, receipt.options, ""), tag), receipt);
+        }
+      }
+    } catch (_) {
+      log("replay=source_error");
+    }
+    if (ownsIntent(claimed)) writeStore(claimed.key, { ...claimed.state, owner: undefined, phase: "finished" });
+    log("replay=complete_unavailable");
+    return complete(progressResponse());
   }
 
   function xmlText(markup) {
@@ -558,10 +657,12 @@
     });
   }
 
-  function preparationBody(track, ready, total, paused) {
+  function progressResponse(ready, total, paused, tag = "preparing") {
     const hint = paused ? "翻譯服務暫時限流，請稍後再開同一影片。" : "請徹底退出 YouTube，再開同一影片繼續補齊。";
-    const message = escapeText(`繁中字幕準備中 ${ready}/${total}\n${hint}`);
-    return track.xml[1] + `<p t="0" d="6500"><s ac="0">${message}</s></p>` + track.xml[3];
+    const progress = total ? ` ${ready}/${total}` : "";
+    const message = escapeText(`繁中字幕準備中${progress}\n${hint}`);
+    const body = `<timedtext format="3"><head></head><body><p t="0" d="6500"><s ac="0">${message}</s></p></body></timedtext>`;
+    return sourceResponse({ status: 200, headers: {} }, body, tag);
   }
 
   function sourceResponse(source, body = source.body, tag) {
@@ -586,13 +687,13 @@
     return "[YT Surge Flow] " + (reasons.find(([key]) => failures.has(key))?.[1] || "暂时未取得译文");
   }
 
-  async function onSourceResponse(request, { key, state }, source) {
+  async function onSourceResponse(request, intent, source) {
+    const { key, state } = intent;
     const started = Date.now();
     const sameLanguage = state.source.split("-")[0].toLowerCase() === state.target.split("-")[0].toLowerCase();
     const track = !sameLanguage && source.status === 200 ? parseTrack(source.body, request) : null;
     if (!track?.cues.length) {
-      writeStore(key, null);
-      return complete(sourceResponse(source));
+      return finishIntent(intent, sourceResponse(source));
     }
 
     const longTrack = source.body.length >= 240_000 || track.cues.length >= 900 ||
@@ -629,7 +730,7 @@
     if (blocked) failures.add("blocked");
     let finished = false;
     const active = () => {
-      if (finished || blocked || Date.now() >= deadline) return false;
+      if (finished || blocked || Date.now() >= deadline || !ownsIntent(intent)) return false;
       const sharedPause = readStore(GOOGLE_PAUSE_KEY)?.until;
       if (!Number.isFinite(sharedPause) || sharedPause <= Date.now()) return true;
       pauseUntil = sharedPause;
@@ -657,6 +758,7 @@
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      if (!ownsIntent(intent)) return pendingReply();
       if (timedOut) failures.add("timeout");
       const translated = track.cues.filter(cue => translations.has(cue.text)).length;
       const missing = track.cues.length - translated;
@@ -666,14 +768,12 @@
       const nextSize = retrySmaller ? Math.max(2_000, Math.floor(postSize / 2)) : postSize;
       const savedNew = (added > 0 || nextSize !== postSize) && saveCache(cache, translations, fingerprints, longTrack ? nextSize : undefined);
       if (!longTrack && savedNew && missing && state.reloads < 3 && Date.now() - state.started < RELOAD_TTL) {
-        state.phase = "redirect";
-        state.reloads++;
-        if (writeStore(key, state)) {
-          log(`result=reload attempt=${state.reloads} translated=${translated} total=${track.cues.length}`);
+        const reloads = state.reloads + 1;
+        if (writeStore(key, { ...state, phase: "redirect", reloads, owner: undefined })) {
+          log(`result=reload attempt=${reloads} translated=${translated} total=${track.cues.length}`);
           return complete({ response: redirect(redirectUrl(request.clean, state.token)) });
         }
       }
-      writeStore(key, null);
       const paragraphs = [...track.paragraphs.values()].filter(paragraph => paragraph.items.length);
       const ready = paragraphs.filter(paragraph => paragraph.items.every(item => translations.has(item.text))).length;
       const paused = Math.max(0, Math.ceil((pauseUntil - Date.now()) / 1000));
@@ -682,15 +782,16 @@
       log(`result=${result} long=${Number(longTrack)} cues=${track.cues.length} cached=${cached} translated=${translated} ` +
         `missing=${missing} ready=${ready}/${paragraphs.length} post=${counts.post} get=${counts.get} ` +
         `splits=${counts.splits} retries=${counts.retries} pause_s=${paused}`);
-      if (result === "source") return complete(sourceResponse(source));
+      if (result === "source") return finishIntent(intent, sourceResponse(source));
       const tag = `${result}; long=${Number(longTrack)}; cues=${ready}/${paragraphs.length}`;
       if (result === "preparing") {
-        return complete(sourceResponse(source, preparationBody(track, ready, paragraphs.length, paused), tag));
+        return finishIntent(intent, progressResponse(ready, paragraphs.length, paused, tag));
       }
       try {
-        complete(sourceResponse(source, render(track, translations, options, diagnostic), tag));
+        finishIntent(intent, sourceResponse(source, render(track, translations, options, diagnostic), tag),
+          { full: result === "translated", ready, total: paragraphs.length, options, long: Number(longTrack) });
       } catch (_) {
-        complete(fullTrackRequired ? sourceResponse(source, preparationBody(track, 0, paragraphs.length, paused), "prepare_error") : sourceResponse(source));
+        finishIntent(intent, fullTrackRequired ? progressResponse(0, paragraphs.length, paused, "prepare_error") : sourceResponse(source));
       }
     }
 
@@ -715,11 +816,13 @@
     finish(false);
   }
 
+  const marked = typeof $request !== "undefined" && /[?&]__sryt=/.test($request?.url || "");
   try {
     const request = parseRequest($request);
-    if (!request) return complete({});
-    onRequest(request).catch(() => complete({}));
+    if (!request) return marked ? rejectReplay() : complete({});
+    onRequest(request).catch(() => request.token !== undefined ? pendingReply() : complete({}));
   } catch (_) {
-    complete({});
+    if (marked) rejectReplay();
+    else complete({});
   }
 })();

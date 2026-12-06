@@ -77,12 +77,12 @@ function srt(count, seconds, asr = false) {
     '</head><body><w t="0" id="1" wp="1" ws="1"/>' + parts.join('') + '</body></timedtext>';
 }
 
-function replyToGoogle(call, translate, delay = 0) {
+function replyToGoogle(call, translate, delay = 0, keepEmpty = false) {
   const form = call.method === 'post' ? new URLSearchParams(call.body) : new URL(call.url).searchParams;
   const marks = [...form.get('q').matchAll(/〔(\d+)〕English cue (\d+)/g)];
   const lines = marks.map(([_, id, cue]) => {
     const text = translate(cue);
-    return text ? [`〔${id}〕${text}`] : null;
+    return text || keepEmpty ? [`〔${id}〕${text || ''}`] : null;
   }).filter(Boolean);
   return { statusCode: 200, delay, body: JSON.stringify([lines]) };
 }
@@ -138,15 +138,103 @@ test('concurrent language selections remain associated with their own clean sour
   assert.doesNotMatch(JSON.stringify([...store.values()]), /newSignature|NativeTest1|test=fixture/);
 });
 
-test('mismatched and already consumed redirect tokens cannot translate another request', async () => {
+test('unknown, mismatched and expired tokens fail closed without fetching an English source', async () => {
   const run = nativeFixture();
   const token = await redirect(run, clean + '&tlang=zh-Hant');
-  const forgery = token.replace('NativeTest1', 'NativeTest2');
-  const result = await run(forgery, () => { throw new Error('Invalid flow must not make a source subrequest'); });
-  assert.deepEqual(result.output, { url: clean.replace('NativeTest1', 'NativeTest2') });
-  await run(token, call => call.url === clean ? { status: 200, body: srt(1, 4) } : replyToGoogle(call, () => '繁體字幕'));
-  const replay = await run(token, () => { throw new Error('Consumed flow must not make a source subrequest'); });
-  assert.deepEqual(replay.output, { url: clean });
+  const noNetwork = () => { throw new Error('Invalid flow must not make a source subrequest'); };
+  const unknown = token.slice(0, -1) + (token.endsWith('a') ? 'b' : 'a');
+  for (const invalid of [unknown, token.replace('NativeTest1', 'NativeTest2'), token.replace('a%2Fb+z', 'newSignature'),
+    token.replace('format=srv3', 'format=json3'), token + '&tlang=en']) {
+    assert.equal((await run(invalid, noNetwork)).output.response.status, 410);
+  }
+  const first = await run(token, call => call.url === clean ? { status: 200, body: srt(1, 4) } : replyToGoogle(call, () => '繁體字幕'));
+  assert.match(first.output.response.body, /繁體字幕/);
+  const ready = await run(token, noNetwork);
+  assert.deepEqual(ready.output, first.output);
+  run.advance(30_001);
+  assert.equal((await run(token, noNetwork)).output.response.status, 410);
+  assert.deepEqual((await run(clean, noNetwork)).output, {});
+});
+
+test('overlapping delivery of the same marker starts only one source and translation job', async () => {
+  const run = nativeFixture();
+  const marker = await redirect(run, clean + '&tlang=zh-Hant');
+  const first = run(marker, call => call.url === clean ? { statusCode: 200, body: srt(2, 6), delay: 1500 } :
+    replyToGoogle(call, cue => '繁體字幕 ' + cue, 1100));
+  const concurrent = run(marker, () => { throw new Error('Concurrent replay must not start another job'); });
+  const [original, repeated] = await Promise.all([first, concurrent]);
+  assert.equal(original.calls.length, 2);
+  assert.match(original.output.response.body, /繁體字幕 2/);
+  assert.equal(repeated.calls.length, 0);
+  assert.match(repeated.output.response.body, /繁中字幕準備中/);
+  assert.doesNotMatch(repeated.output.response.body, /English cue/);
+});
+
+test('iPad-style replay at 966 ms returns the same 1176/1716 progress, and a fresh marker fills the 540 missing cues', async t => {
+  const run = nativeFixture();
+  const source = clean + '&kind=asr';
+  const original = srt(1716, 5189, true);
+  const marker = await redirect(run, source + '&tlang=zh-Hant');
+  const first = await run(marker, call => {
+    if (call.url === source) return { statusCode: 200, body: original, delay: 1512 };
+    const reply = replyToGoogle(call, cue => Number(cue) <= 1176 ? '繁體字幕 ' + cue : '', 1300, true);
+    if (!reply.body.includes('繁體字幕')) return undefined;
+    return reply;
+  });
+  assert.equal(first.output.response.headers['X-YT-Surge-Flow'], 'preparing; long=1; cues=1176/1716');
+  assert.match(first.output.response.body, /繁中字幕準備中 1176\/1716/);
+  run.advance(first.finishedAt + 966);
+  const retry = await run(marker, () => { throw new Error('Valid progress replay must not make a new HTTP request'); });
+  assert.deepEqual(retry.output, first.output);
+  assert.equal(retry.finishedAt, 0);
+  assert.doesNotMatch(retry.output.response.body, /English cue/);
+
+  const signedAgain = source.replace('a%2Fb+z', 'newSignature');
+  const fresh = await run(await redirect(run, signedAgain + '&tlang=zh-Hant'), call => {
+    if (call.url === signedAgain) return { statusCode: 200, body: original, delay: 1512 };
+    return replyToGoogle(call, cue => {
+      assert.ok(Number(cue) > 1176, `Already-cached cue ${cue} was sent to Google`);
+      return '繁體字幕 ' + cue;
+    }, 1500);
+  });
+  assert.match(fresh.logs.at(-1), /cached=1176 translated=1716 missing=0 ready=1716\/1716/);
+  assert.equal(fresh.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+  assert.equal([...fresh.output.response.body.matchAll(/繁體字幕 /g)].length, 1716);
+  assert.doesNotMatch(fresh.output.response.body, /English cue/);
+  t.diagnostic('1176/1716 preparation replayed at 966 ms with zero HTTP calls; a fresh marker used those 1176 cached cues.');
+});
+
+test('full-track replay uses the stored body or rebuilds once at a time without Google', async () => {
+  const store = new Map();
+  const run = nativeFixture(store);
+  const source = clean + '&kind=asr';
+  const original = srt(1716, 5189, true);
+  const marker = await redirect(run, source + '&tlang=zh-Hant');
+  const first = await run(marker, call => call.url === source ? { statusCode: 200, body: original, delay: 1400 } :
+    replyToGoogle(call, cue => '繁體字幕 ' + cue, 1500));
+  assert.equal(first.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+  const persisted = await run(marker, () => { throw new Error('Stored completed track must be returned immediately'); });
+  assert.deepEqual(persisted.output, first.output);
+  assert.match(persisted.logs.at(-1), /replay=complete_body/);
+
+  store.delete('yt-sr-flow-complete-replay-1');
+  const rebuild = run(marker, call => {
+    assert.equal(call.url, source);
+    return { statusCode: 200, body: original, delay: 1500 };
+  });
+  const overlap = run(marker, () => { throw new Error('Concurrent completed replay may not refetch again'); });
+  const [rebuilt, repeated] = await Promise.all([rebuild, overlap]);
+  assert.equal(rebuilt.calls.length, 1);
+  assert.deepEqual(rebuilt.output, first.output);
+  assert.match(rebuilt.logs.at(-1), /replay=complete_cache/);
+  assert.match(repeated.output.response.body, /繁中字幕準備中/);
+  assert.doesNotMatch(repeated.output.response.body, /1716\/1716|English cue/);
+
+  store.delete('yt-sr-flow-complete-replay-1');
+  await run(marker, () => ({ statusCode: 500 }));
+  const exhausted = await run(marker, () => { throw new Error('Completed replay has already used its refetch allowance'); });
+  assert.doesNotMatch(exhausted.output.response.body, /English cue/);
+  assert.match(exhausted.output.response.body, /繁中字幕準備中/);
 });
 
 test('a short partial track reloads at most three times and retains original text for the missing cue', async () => {
