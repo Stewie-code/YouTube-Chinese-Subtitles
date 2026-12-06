@@ -1,11 +1,11 @@
-#!name=YouTube 自动翻译字幕・繁中全轨准备 v1.0.2
-#!desc=选择繁體中文触发。准备进度和完成结果可在同一重试中复用。长轨补齐后显示繁中。
-#!version=1.0.2-test
+#!name=YouTube 全轨字幕・繁中入口显示简体 v1.0.3
+#!desc=选「自动翻译 → 繁體中文」后，在本机把整轨译文转换为简体单语。其它语言沿用原有输出。
+#!version=1.0.3-test
 #!arguments=mode:single,debug:translate
-#!arguments-desc=mode 默认 single，长轨补齐后显示译文。dual（原文在上）和 reverse（译文在上）可用于双语。普通轨全失败时 debug=translate 显示诊断，debug=off 保留原轨。
+#!arguments-desc=「繁體中文」入口固定为简体单语，补齐后显示。其它语言沿用 mode 及 debug 设置。
 
 [Script]
-yt-surge-flow-request = type=http-request,pattern=^https:\/\/www\.youtube\.com\/api\/timedtext\?(?:[^#]*&)?(?:tlang|__sryt)=,requires-body=false,timeout=12,engine=jsc,argument=mode={{{mode}}}&debug={{{debug}}},script-path=https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.2/timedtext-flow.js
+yt-surge-flow-request = type=http-request,pattern=^https:\/\/www\.youtube\.com\/api\/timedtext\?(?:[^#]*&)?(?:tlang|__sryt)=,requires-body=false,timeout=12,engine=jsc,argument=mode={{{mode}}}&debug={{{debug}}},script-path=https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.3/timedtext-flow-hans.js
 
 [MITM]
 hostname = %APPEND% www.youtube.com

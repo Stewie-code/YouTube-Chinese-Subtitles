@@ -1,36 +1,32 @@
-# YouTube 自动翻译字幕 · 繁中全轨准备测试版
+# YouTube 全轨字幕 · 繁中入口显示简体
 
-适用于 iPad 上的 Shadowrocket。在 YouTube 选择 **字幕 → 自动翻译 → 繁體中文**。默认 `mode=single`。长轨全部准备好后显示纯繁中，原英文 CC 可单独选择。
+适用于 iPad 的 Shadowrocket。YouTube 选择 **字幕 → 自动翻译 → 繁體中文**，完整译文在本机转换后显示为简体单语。选择日文仍显示日文，其他自动翻译语言按各自的目标处理。普通英文 CC 可单独选择。
 
-- [直接导入 v1.0.2 测试模块](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.2/yt-caption-surge-flow-v1.0.2.sgmodule)
-- [完整源码 ZIP](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.2/yt-caption-surge-flow-1.0.2-test.zip)
+- [导入 v1.0.3 简体输出测试版](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.3/yt-caption-surge-flow-hans-v1.0.3.sgmodule)
+- [下载完整源码与词表](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/surge-flow/v1.0.3/yt-caption-surge-flow-1.0.3-test.zip)
 
 ## iPad 复测
 
-1. 在小火箭 **配置 → 模块 → ＋** 粘贴测试模块地址。停用旧字幕模块，只启用「繁中全轨准备测试版」。保留当前已信任的 HTTPS 解密，沿用 `FINAL,DIRECT`，由 OpenClash 承担实际代理。
-2. 重开约 86:29 的《Grok Q&A with Lauren Tan》，选择 **自动翻译 → 繁體中文**。如果当次能译完，直接显示完整字幕。如果还在准备，开头短暂显示 `繁中字幕準備中 671/1716` 等进度。若视频从中段继续播放，可在小火箭日志查看 `ready`。
-3. 等当轮出结果后，彻底退出 YouTube，重开同一视频并重新选择繁中。当小火箭捕获到新标记时，会从本机缓存接着补译。iPad 此前已确认彻底重开会触发新的字幕请求。`cached=1176` 表示读回上一轮实机已译的 1176 句。`result=translated` 与 `ready=1716/1716` 表示这次交回完整繁中，可从头连续看。
-4. 在开头、12:00 后、约 43:00 和约 75:00 有对白的位置检查繁中。最后切回 **英语（自动生成）** 对照原轨。iPad 实测稳定后再考虑 iPhone。
+1. 停用旧字幕模块。在小火箭 **配置 → 模块 → ＋** 粘贴上方地址，只启用这个版本。沿用原先的 `FINAL,DIRECT`、已信任的 HTTPS 解密和 OpenClash 出口。
+2. 从后台彻底退出 YouTube，再打开原来已补齐的那条长视频。选择 **自动翻译 → 繁體中文**，在开头和中后段检查显示的字形。如果命中整轨繁中缓存，日志会出现 `cached=1716`、`ready=1716/1716`、`post=0` 和 `output=hans`。
+3. 选 **日文** 对照，译文应显示为日文。再选 **英语（自动生成）** 检查原字幕。若繁中入口仍显示「简体字幕准备中」，待当轮出结果后，彻底退出 YouTube 再开同一视频，继续补剩余句子。iPad 实播确认后再考虑其它设备。
 
-未备齐的长轨只在开头显示 6.5 秒进度，不把英语和零散繁中组成当前翻译轨。遇到 Google 限流会显示稍后再试，日志中的 `pause_s` 是本机剩余等待秒数。普通轨沿用原来的单语回退和最多三次自重载规则。
+## 简体输出与缓存
 
-## 长轨补齐方式
+转换限于 **`zh-Hant` 系列与 `zh-TW`** 的自动翻译目标。模块仍使用原先的本机 302、原轨回取和繁中补译。译文缓存沿用同一个视频、源语言、繁中目标和原句指纹。长轨收齐后只转换准备交回播放器的文字，已译缓存仍保存繁中，时间点、时长和字幕窗口沿用原轨的处理结果。
 
-小火箭先在本机返回 302，再用原生 `$httpClient` 取去掉 `tlang` 的原字幕。实际出站走 `DIRECT`，临时事务标记只用来关联本机请求。普通英文 CC 可以从 YouTube 直接加载。 [Surge 原版架构](https://github.com/CyberDoctor2023/yt-autotrans/blob/8c1720ff5eadbf2415d7b9bd2ceed3756cb8bf18/docs/architecture-and-principles.md)
+采用 OpenCC **ver.1.1.9 的繁转简字词表**。转换随脚本在设备上运行。源码 ZIP 带有原字词表和许可证。 [OpenCC 繁转简配置](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/data/config/t2s.json)
 
-v1.0.2 保留约 30 秒的有界结果快照。完全相同的标记和原轨 URL 重试时，优先交回当轮准备进度或完整繁中。并发重试复用进行中的状态，完整结果过大或快照被挤出时可用已保存的译文重建，最多两次重取原轨。重试只有新标记才会启动新一轮 Google 补译。跨视频、签名不匹配、未知或过期标记返回 410。普通英文 CC 按 YouTube 原来的请求加载。
+全轨未齐时，繁中入口显示简体准备进度。同一原轨、同一个重试标记仍可在约 30 秒内复用结果。复测时彻底退出 YouTube，便可让新版建立自己的事务结果。译文继续使用前一版的有界缓存，最多四个槽，最近保存后七天内可复用。
 
-长轨仍给收到原轨后的处理约 7 秒。POST 编码文本上限 16,000，每轮最多 24 个 POST，翻译请求合计并发最多 4。超时、过大和可恢复的响应错误会拆小处理，标号能可靠匹配的译文先入缓存。缓存里只剩少量缺句时，将剩余句子分成独立小批，单句的可恢复错误在同轮最多再试一次。服务器拒绝 POST 方法时可改用较短 GET，每轮最多 8 个，并发最多 2。
+长轨仍按约 7 秒的处理时限，最多 24 个 POST，并发上限 4。可恢复的失败批次可以拆小，限流时等待。普通英文 CC 和其他目标走原来的请求与回退流程。原轨格式为 srv3。
 
-遇到 429、403、Sorry 页面或重定向时停止发送新批次。`Retry-After` 生效时遵守指定等待时间，服务未提供时本机暂缓 60 秒。长轨通过新字幕请求续译，播放着的同一条字幕不会半途换成另一条。 [HTTP Retry-After 规范](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after)
+## 验证与重新构建
 
-## 验证范围
+- **iPad 已有实测**。上一版全轨模块已能显示繁中。新版在同一台 iPad 上的简体输出、日文对照及原英文 CC 仍需实播复测。
+- **本地模拟**。全轨 1716 条命中繁中缓存时，本机转换后 1716 条均为简体，时间戳一致，补译请求为 0。覆盖日文和其他语言相同输出、普通英文 CC、未补齐进度、同标记重试以及大轨缓存重建。
 
-| 验证 | 结果 |
-| --- | --- |
-| 1716 条冷缓存模拟，原轨 1.4 秒，八个 POST 各 1.5 秒且成功 | 首轮 1716/1716，模拟总耗时 4.4 秒 |
-| 同一 1716 条样本，反复出现原尾批超时条件 | 671 → 1266 → 1548 → 1653 → 1692 → 1707 → 1713 → 1716。达到完整前只显示准备进度 |
-| 复现 1.0.1 的 iPad 同标记约一秒后重试 | 本地 1176/1716 用例同一结果原样交回，零 HTTP 请求；新标记复用 1176 句，模拟补足 540 句 |
-| iPad 实播 | v1.0.1 首轮实测译出 1176/1716，以及 YouTube 随后复用同一标记。v1.0.2 的重试显示与 1716/1716 仍待实播 |
-
-上一测试版已在 Mac 小火箭原生回环环境验证 302、原轨回取、并发语言关联和持久缓存。本次在源码目录运行 `node --test surge-flow/test/timedtext-flow.test.cjs`，覆盖完整输出、尾批补齐、限流等待、普通英文字幕和失败回退。
+```sh
+node scripts/build-simplified.cjs surge-flow/timedtext-flow.js surge-flow/timedtext-flow-hans.js
+node --test surge-flow/test/timedtext-flow.test.cjs
+```

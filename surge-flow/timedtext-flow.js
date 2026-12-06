@@ -1,4 +1,4 @@
-/* Shadowrocket native timedtext flow 1.0.2. Behaviour reference: yt-autotrans 8c1720f. */
+/* Shadowrocket native timedtext flow 1.0.3. Behaviour reference: yt-autotrans 8c1720f. */
 (function () {
   "use strict";
 
@@ -21,6 +21,8 @@
   const LONG_WORKERS = 4;
   const GOOGLE = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t";
   const REDIRECT_HEADERS = { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8" };
+  const simplifyText = typeof simplifyCaptionText === "function" ? simplifyCaptionText : null;
+  const renderProfile = simplifyText ? "hant-to-hans" : "original";
   let ended = false;
 
   function complete(value) {
@@ -30,7 +32,7 @@
   }
 
   function log(text) {
-    console.log("[YT Surge Flow 1.0.2] " + text);
+    console.log("[YT Surge Flow 1.0.3] " + text);
   }
 
   function fingerprint(value) {
@@ -96,7 +98,7 @@
     if (!match || Number(match[1]) >= SLOT_COUNT) return null;
     const key = slotKey(Number(match[1]));
     const state = readStore(key);
-    if (state?.token !== token || !(state.expires > Date.now()) ||
+    if (state?.token !== token || state.renderProfile !== renderProfile || !(state.expires > Date.now()) ||
         state.sourceKey !== fingerprint(clean)) return null;
     return { key, state };
   }
@@ -126,7 +128,7 @@
         Math.random().toString(36).slice(2, 9);
       const state = {
         token, phase: "redirect", expires: now + INTENT_TTL, started: now, reloads: 0,
-        sourceKey: fingerprint(request.clean), source: request.source, target: request.target
+        sourceKey: fingerprint(request.clean), source: request.source, target: request.target, renderProfile
       };
       if (writeStore(key, state)) return state;
     }
@@ -177,15 +179,16 @@
       const saved = readIntent(request.token, request.clean);
       if (!saved || request.target !== undefined) return rejectReplay();
       if (saved.state.phase !== "redirect") return replayIntent(request, saved);
+      const simplified = simplifiedTarget(saved.state.target);
       const intent = claimIntent(saved, "working");
-      if (!intent) return pendingReply();
+      if (!intent) return pendingReply(undefined, simplified);
       const source = await fetchSource(request.clean);
-      if (!ownsIntent(intent)) return pendingReply();
+      if (!ownsIntent(intent)) return pendingReply(undefined, simplified);
       log(`source=${source.status}`);
       try {
         await onSourceResponse(request, intent, source);
       } catch (_) {
-        finishIntent(intent, progressResponse());
+        finishIntent(intent, progressResponse(undefined, undefined, false, "prepare_error", simplified));
       }
       return;
     }
@@ -202,9 +205,17 @@
     return match ? Number(match[1]) : 0;
   }
 
-  function readOptions() {
+  function simplifiedTarget(target) {
+    return !!simplifyText && /^zh-(?:hant(?:-[a-z0-9]{2,8})*|tw)$/i.test(target);
+  }
+
+  function readOptions(target) {
     const values = typeof $argument === "string" ? Object.fromEntries($argument.split("&").map(pair => pair.split("="))) : {};
-    return { mode: ["dual", "reverse"].includes(values.mode) ? values.mode : "single", diagnostics: values.debug !== "off" };
+    const simplified = simplifiedTarget(target);
+    return {
+      mode: !simplified && ["dual", "reverse"].includes(values.mode) ? values.mode : "single",
+      diagnostics: values.debug !== "off", simplified
+    };
   }
 
   function replySnapshot({ response }) {
@@ -230,20 +241,21 @@
     return complete(reply);
   }
 
-  function pendingReply(summary) {
+  function pendingReply(summary, simplified) {
     log("replay=working");
-    return complete(summary?.full ? progressResponse() : progressResponse(summary?.ready, summary?.total));
+    return complete(progressResponse(summary?.ready, summary?.full ? 0 : summary?.total, false, "preparing", simplified));
   }
 
   async function replayIntent(request, intent) {
     const { state } = intent;
+    const simplified = simplifiedTarget(state.target);
     const receipt = state.receipt || {};
-    if (state.phase !== "finished") return pendingReply(receipt);
+    if (state.phase !== "finished") return pendingReply(receipt, simplified);
     if (receipt.inline) {
       log("replay=inline");
       return complete({ response: receipt.inline });
     }
-    if (!receipt.full) return complete(progressResponse(receipt.ready, receipt.total));
+    if (!receipt.full) return complete(progressResponse(receipt.ready, receipt.total, false, "preparing", simplified));
 
     const stored = readStore(COMPLETE_REPLAY_KEY);
     if (stored?.token === state.token && stored.sourceKey === state.sourceKey && stored.expires > Date.now()) {
@@ -251,18 +263,18 @@
       return complete({ response: stored.response });
     }
     const replays = state.replays || 0;
-    if (replays >= MAX_REPLAY_SOURCE_REQUESTS) return complete(progressResponse());
+    if (replays >= MAX_REPLAY_SOURCE_REQUESTS) return complete(progressResponse(undefined, undefined, false, "preparing", simplified));
     const claimed = claimIntent(intent, "replaying", { replays: replays + 1 });
-    if (!claimed) return pendingReply(receipt);
+    if (!claimed) return pendingReply(receipt, simplified);
     try {
       const source = await fetchSource(request.clean);
-      const track = source.status === 200 ? parseTrack(source.body, request) : null;
+      const track = source.status === 200 ? parseTrack(source.body, request, receipt.fromSource) : null;
       if (track?.cues.length) {
-        const saved = cacheEntries(captionCache(request, state));
+        const saved = receipt.fromSource ? null : cacheEntries(captionCache(request, state));
         const translations = new Map();
         for (const cue of track.cues) {
           if (translations.has(cue.text)) continue;
-          const value = saved.get(fingerprint(cue.text));
+          const value = receipt.fromSource ? cue.text : saved.get(fingerprint(cue.text));
           if (!value) break;
           translations.set(cue.text, value);
         }
@@ -279,7 +291,7 @@
     }
     if (ownsIntent(claimed)) writeStore(claimed.key, { ...claimed.state, owner: undefined, phase: "finished" });
     log("replay=complete_unavailable");
-    return complete(progressResponse());
+    return complete(progressResponse(undefined, undefined, false, "preparing", simplified));
   }
 
   function xmlText(markup) {
@@ -381,12 +393,12 @@
     }
   }
 
-  function parseTrack(body, request) {
+  function parseTrack(body, request, preserveCues = false) {
     if (typeof body !== "string" || body.length > MAX_BODY || body.includes("<!")) return null;
     const xml = /^(\s*(?:<\?xml\s[^?]*\?>\s*)?<timedtext\b[^>]*>[\s\S]*?<body\b[^>]*>)([\s\S]*)(<\/body>\s*<\/timedtext>\s*)$/.exec(body);
     if (!xml) return null;
     const regex = /<p(?=[\s\/>])((?:[^"'<>]|"[^"]*"|'[^']*')*?)(?:\/>|>([\s\S]*?)<\/p\s*>)/g;
-    const asr = request.asr || /<w\b[^>]*\bwp=/.test(xml[2]) || /<s\b[^>]*\st=/.test(xml[2]);
+    const asr = !preserveCues && (request.asr || /<w\b[^>]*\bwp=/.test(xml[2]) || /<s\b[^>]*\st=/.test(xml[2]));
     const paragraphs = new Map();
     const cues = [];
     for (const match of xml[2].matchAll(regex)) {
@@ -413,9 +425,9 @@
       for (const item of match.items) {
         const translated = diagnostic || translations.get(item.text);
         if (!translated) continue;
-        let text = translated;
-        if (!diagnostic && options.mode === "dual") text = item.text + "\n" + translated;
-        if (!diagnostic && options.mode === "reverse") text = translated + "\n" + item.text;
+        let text = options.simplified ? simplifyText(translated) : translated;
+        if (!diagnostic && options.mode === "dual") text = item.text + "\n" + text;
+        if (!diagnostic && options.mode === "reverse") text = text + "\n" + item.text;
         pieces.push('<p' + item.attrs + '><s ac="0">' + escapeText(text) + '</s></p>');
       }
       return pieces.length ? pieces.join("") : original;
@@ -657,10 +669,12 @@
     });
   }
 
-  function progressResponse(ready, total, paused, tag = "preparing") {
+  function progressResponse(ready, total, paused, tag = "preparing", simplified = false) {
     const hint = paused ? "翻譯服務暫時限流，請稍後再開同一影片。" : "請徹底退出 YouTube，再開同一影片繼續補齊。";
     const progress = total ? ` ${ready}/${total}` : "";
-    const message = escapeText(`繁中字幕準備中${progress}\n${hint}`);
+    const status = simplified ? "簡體字幕準備中" : "繁中字幕準備中";
+    const text = `${status}${progress}\n${hint}`;
+    const message = escapeText(simplified ? simplifyText(text) : text);
     const body = `<timedtext format="3"><head></head><body><p t="0" d="6500"><s ac="0">${message}</s></p></body></timedtext>`;
     return sourceResponse({ status: 200, headers: {} }, body, tag);
   }
@@ -690,18 +704,28 @@
   async function onSourceResponse(request, intent, source) {
     const { key, state } = intent;
     const started = Date.now();
+    const options = readOptions(state.target);
+    const { simplified } = options;
     const sameLanguage = state.source.split("-")[0].toLowerCase() === state.target.split("-")[0].toLowerCase();
-    const track = !sameLanguage && source.status === 200 ? parseTrack(source.body, request) : null;
+    const track = (!sameLanguage || simplified) && source.status === 200 ? parseTrack(source.body, request, sameLanguage) : null;
     if (!track?.cues.length) {
-      return finishIntent(intent, sourceResponse(source));
+      return finishIntent(intent, simplified ? progressResponse(undefined, undefined, false, "prepare_error", true) : sourceResponse(source));
     }
 
     const longTrack = source.body.length >= 240_000 || track.cues.length >= 900 ||
       /chunked/i.test(headerValue(source.headers, "Transfer-Encoding") || "");
     const budget = longTrack ? 7_000 : 7_500;
     const deadline = started + budget;
-    const options = readOptions();
-    const fullTrackRequired = longTrack && options.mode === "single";
+    const fullTrackRequired = (longTrack || simplified) && options.mode === "single";
+    if (sameLanguage) {
+      const total = [...track.paragraphs.values()].filter(p => p.items.length).length;
+      const translations = new Map(track.cues.map(cue => [cue.text, cue.text]));
+      const body = render(track, translations, options, "");
+      const tag = `translated; long=${Number(longTrack)}; cues=${total}/${total}`;
+      log(`result=translated ready=${total}/${total} post=0 get=0 output=hans`);
+      return finishIntent(intent, sourceResponse(source, body, tag),
+        { full: true, ready: total, total, options, long: Number(longTrack), fromSource: true });
+    }
     const cache = captionCache(request, state);
     const records = cacheTracks(cache);
     const previous = records.find(record => record.track === cache.track);
@@ -758,7 +782,7 @@
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      if (!ownsIntent(intent)) return pendingReply();
+      if (!ownsIntent(intent)) return pendingReply(undefined, simplified);
       if (timedOut) failures.add("timeout");
       const translated = track.cues.filter(cue => translations.has(cue.text)).length;
       const missing = track.cues.length - translated;
@@ -781,17 +805,17 @@
       const result = !missing ? "translated" : fullTrackRequired ? "preparing" : diagnostic ? "diagnostic" : translated ? "partial" : "source";
       log(`result=${result} long=${Number(longTrack)} cues=${track.cues.length} cached=${cached} translated=${translated} ` +
         `missing=${missing} ready=${ready}/${paragraphs.length} post=${counts.post} get=${counts.get} ` +
-        `splits=${counts.splits} retries=${counts.retries} pause_s=${paused}`);
+        `splits=${counts.splits} retries=${counts.retries} pause_s=${paused}` + (simplified ? " output=hans" : ""));
       if (result === "source") return finishIntent(intent, sourceResponse(source));
       const tag = `${result}; long=${Number(longTrack)}; cues=${ready}/${paragraphs.length}`;
       if (result === "preparing") {
-        return finishIntent(intent, progressResponse(ready, paragraphs.length, paused, tag));
+        return finishIntent(intent, progressResponse(ready, paragraphs.length, paused, tag, simplified));
       }
       try {
         finishIntent(intent, sourceResponse(source, render(track, translations, options, diagnostic), tag),
           { full: result === "translated", ready, total: paragraphs.length, options, long: Number(longTrack) });
       } catch (_) {
-        finishIntent(intent, fullTrackRequired ? progressResponse(0, paragraphs.length, paused, "prepare_error") : sourceResponse(source));
+        finishIntent(intent, fullTrackRequired ? progressResponse(0, paragraphs.length, paused, "prepare_error", simplified) : sourceResponse(source));
       }
     }
 
@@ -803,13 +827,13 @@
         const post = await googleRequest("post", {
           url, headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" },
           body: "q=" + encodeURIComponent(markTranslation(batch))
-        }, batch, deadline);
+        }, batch, deadline, simplified);
         accept(post);
         if (!active() || post.result) return;
         const parts = batchBySize(batch, 5_000, 8);
         await eachConcurrent(parts, 2, active, async part => {
           counts.get++;
-          accept(await googleRequest("get", { url: url + "&q=" + encodeURIComponent(markTranslation(part)) }, part, deadline));
+          accept(await googleRequest("get", { url: url + "&q=" + encodeURIComponent(markTranslation(part)) }, part, deadline, simplified));
         });
       });
     }
@@ -820,7 +844,11 @@
   try {
     const request = parseRequest($request);
     if (!request) return marked ? rejectReplay() : complete({});
-    onRequest(request).catch(() => request.token !== undefined ? pendingReply() : complete({}));
+    onRequest(request).catch(() => {
+      if (request.token === undefined) return complete({});
+      const intent = readIntent(request.token, request.clean);
+      return intent ? pendingReply(undefined, simplifiedTarget(intent.state.target)) : rejectReplay();
+    });
   } catch (_) {
     if (marked) rejectReplay();
     else complete({});

@@ -5,9 +5,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const program = new vm.Script(fs.readFileSync(path.join(__dirname, '../timedtext-flow.js'), 'utf8'));
+const hansProgram = new vm.Script(fs.readFileSync(path.join(__dirname, '../timedtext-flow-hans.js'), 'utf8'));
 const clean = 'https://www.youtube.com/api/timedtext?v=NativeTest1&sig=a%2Fb+z&lang=en&format=srv3';
 
-function nativeFixture(store = new Map()) {
+function nativeFixture(store = new Map(), executable = program) {
   let clock = 1_000_000;
   async function run(url, handler, argument = 'mode=single&debug=off') {
     const calls = [];
@@ -37,7 +38,7 @@ function nativeFixture(store = new Map()) {
       };
     }
 
-    program.runInNewContext({
+    executable.runInNewContext({
       $request: { url, method: 'GET', headers: { 'User-Agent': 'Native fixture', Authorization: 'fixture-only', Cookie: 'test=fixture' } },
       $argument: argument,
       $persistentStore: { read: key => store.get(key) ?? null, write: (value, key) => { store.set(key, value); return true; } },
@@ -235,6 +236,94 @@ test('full-track replay uses the stored body or rebuilds once at a time without 
   const exhausted = await run(marker, () => { throw new Error('Completed replay has already used its refetch allowance'); });
   assert.doesNotMatch(exhausted.output.response.body, /English cue/);
   assert.match(exhausted.output.response.body, /繁中字幕準備中/);
+});
+
+test('Hant entrance reuses 1716 traditional cached cues and preserves every timestamp when displaying simplified', async t => {
+  const store = new Map();
+  const legacy = nativeFixture(store);
+  const hans = nativeFixture(store, hansProgram);
+  const source = clean + '&kind=asr';
+  const original = srt(1716, 5189, true);
+  const oldMarker = await redirect(legacy, source + '&tlang=zh-Hant');
+  const traditional = await legacy(oldMarker, call => call.url === source ? { status: 200, body: original } :
+    replyToGoogle(call, cue => '歡迎收看這段繁體影片 ' + cue + '。'));
+  assert.match(traditional.output.response.body, /歡迎收看這段繁體影片 1。/);
+  assert.equal(traditional.output.response.headers['X-YT-Surge-Flow'], 'translated; long=1; cues=1716/1716');
+  const oldReplay = await hans(oldMarker, () => { throw new Error('Earlier traditional receipt is not reusable for simplified output'); });
+  assert.equal(oldReplay.output.response.status, 410);
+
+  const signedAgain = source.replace('a%2Fb+z', 'newSignature');
+  const marker = await redirect(hans, signedAgain + '&tlang=zh-Hant');
+  const simplified = await hans(marker, call => {
+    assert.equal(call.url, signedAgain);
+    assert.equal(call.method, 'get');
+    return { status: 200, body: original };
+  });
+  assert.equal(simplified.calls.length, 1);
+  assert.match(simplified.logs.at(-1), /cached=1716 translated=1716 missing=0 ready=1716\/1716 post=0 get=0.*output=hans/);
+  assert.equal(simplified.output.response.body, traditional.output.response.body.replaceAll('歡迎收看這段繁體影片', '欢迎收看这段繁体影片'));
+  assert.doesNotMatch(simplified.output.response.body, /歡|這|體|English cue/);
+  const replay = await hans(marker, () => { throw new Error('Same marker should replay the full simplified body'); });
+  assert.deepEqual(replay.output, simplified.output);
+  store.delete('yt-sr-flow-complete-replay-1');
+  const rebuilt = await hans(marker, call => {
+    assert.equal(call.url, signedAgain);
+    assert.equal(call.method, 'get');
+    return { status: 200, body: original };
+  });
+  assert.deepEqual(rebuilt.output, simplified.output);
+  assert.match(rebuilt.logs.at(-1), /replay=complete_cache/);
+  t.diagnostic('1716/1716 simplified cues with identical timing and zero Google calls when all traditional cues are cached.');
+});
+
+test('Japanese and other translation targets retain legacy output, and regular English CC stays untouched', async () => {
+  const legacy = nativeFixture();
+  const hans = nativeFixture(new Map(), hansProgram);
+  for (const [target, google, caption] of [
+    ['ja', 'ja', '臺灣の舊字體を學ぶ'], ['es', 'es', 'Español en Taipéi'], ['zh-HK', 'zh-TW', '學習繁體字']
+  ]) {
+    const serve = call => {
+      if (call.url === clean) return { status: 200, body: srt(2, 6) };
+      assert.ok(call.url.endsWith('&tl=' + google), call.url);
+      return replyToGoogle(call, cue => caption + cue);
+    };
+    const before = await legacy(await redirect(legacy, clean + '&tlang=' + target), serve);
+    const after = await hans(await redirect(hans, clean + '&tlang=' + target), serve);
+    assert.deepEqual(after.output, before.output);
+    assert.ok(after.output.response.body.includes(caption + '1'));
+  }
+  assert.deepEqual((await hans(clean, () => { throw new Error('Ordinary English CC made a script request'); })).output, {});
+});
+
+test('Hant preparation and the same-marker replay display only simplified progress while cues are missing', async () => {
+  const hans = nativeFixture(new Map(), hansProgram);
+  const source = clean + '&kind=asr';
+  const marker = await redirect(hans, source + '&tlang=zh-Hant');
+  const first = await hans(marker, call => {
+    if (call.url === source) return { status: 200, body: srt(1716, 5189, true), delay: 1512 };
+    const reply = replyToGoogle(call, cue => Number(cue) <= 1176 ? '歡迎收看繁體影片 ' + cue : '', 1300, true);
+    return reply.body.includes('歡迎') ? reply : undefined;
+  });
+  assert.equal(first.output.response.headers['X-YT-Surge-Flow'], 'preparing; long=1; cues=1176/1716');
+  assert.match(first.output.response.body, /简体字幕准备中 1176\/1716/);
+  assert.doesNotMatch(first.output.response.body, /簡體|準備|歡迎|English cue/);
+  hans.advance(first.finishedAt + 966);
+  const repeated = await hans(marker, () => { throw new Error('Same marker should return simplified progress without new calls'); });
+  assert.deepEqual(repeated.output, first.output);
+});
+
+test('a matching Traditional source can be converted locally at its original times', async () => {
+  const hans = nativeFixture(new Map(), hansProgram);
+  const original = clean.replace('lang=en', 'lang=zh-Hant');
+  const source = '<timedtext format="3"><body><p t="1200" d="1900">歡迎來到臺灣</p>' +
+    '<p t="4000" d="2600">我們正在準備繁體字幕</p></body></timedtext>';
+  const shown = await hans(await redirect(hans, original + '&tlang=zh-Hant'), call => {
+    assert.equal(call.url, original);
+    return { status: 200, body: source };
+  });
+  assert.equal(shown.calls.length, 1);
+  assert.match(shown.output.response.body, /<p t="1200" d="1900"><s ac="0">欢迎来到台湾<\/s>/);
+  assert.match(shown.output.response.body, /<p t="4000" d="2600"><s ac="0">我们正在准备繁体字幕<\/s>/);
 });
 
 test('a short partial track reloads at most three times and retains original text for the missing cue', async () => {
