@@ -1,6 +1,8 @@
 # YouTube Chinese Subtitles
 
-Shadowrocket 的 YouTube 中文字幕模块。
+通过 Shadowrocket 在 YouTube 原生播放器中显示简体中文字幕。
+
+模块按时间轴匹配原字幕与 YouTube 官方译文。缺失的译文优先从本机缓存读取，其余片段由 Google 翻译补齐。模块使用 OpenCC 词表在设备上将繁体转为简体。
 
 ## 版本
 
