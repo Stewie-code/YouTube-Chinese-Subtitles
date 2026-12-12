@@ -83,7 +83,7 @@ def publish_release(args, commit, assets, credential):
     if release is None:
         release = github(f"{API_PATH}/releases", "POST", {
             "tag_name": args.tag, "target_commitish": commit, "name": args.tag,
-            "body": args.notes.read_text(encoding="utf-8"), "draft": True,
+            "body": args.notes.read_text(encoding="utf-8"), "draft": True, "prerelease": args.prerelease,
         }, credential=credential)
 
     upload_path = f"https://uploads.github.com{API_PATH}/releases/{release['id']}/assets"
@@ -102,9 +102,10 @@ def publish_release(args, commit, assets, credential):
 
     if release["draft"]:
         release = github(f"{API_PATH}/releases/{release['id']}", "PATCH", {
-            "draft": False, "prerelease": False, "make_latest": "legacy",
+            "draft": False, "prerelease": args.prerelease, "make_latest": "false" if args.prerelease else "legacy",
         }, credential=credential)
     require(not release["draft"], "GitHub still reports a draft release.")
+    require(release["prerelease"] == args.prerelease, "The release channel does not match the requested channel.")
     for filename, body, _ in assets:
         require(download(f"{REPO_URL}/releases/download/{args.tag}/{quote(filename)}") == body,
                 f"The public release download differs for {filename}.")
@@ -118,6 +119,7 @@ def main():
     parser.add_argument("--module", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--notes", type=Path, required=True)
+    parser.add_argument("--prerelease", action="store_true", help="Publish an independent test without changing the latest stable release.")
     args = parser.parse_args()
 
     require(re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Use a version tag such as v2.0.0.")

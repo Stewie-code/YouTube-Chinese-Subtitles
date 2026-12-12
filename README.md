@@ -4,7 +4,8 @@ Shadowrocket 的 YouTube 中文字幕模块。
 
 ## 版本
 
-- [v2.0.0](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v2.0.0) **最新** · 优先使用 YouTube 官方译文，缺句自动补译。
+- [v2.0.1](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v2.0.1) **独立测试版** · 尝试自动续译，使用独立的中文缓存。
+- [v2.0.0](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v2.0.0) **原版** · 优先使用 YouTube 官方译文，缺句自动补译。
 - [v1.0.4](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.4) · 单独补译缺句。字幕接近齐全时，先显示已经译好的简体。
 - [v1.0.3](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.3) · 选择「繁體中文」后显示简体字幕。
 - [v1.0.2](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.2) · 播放器重试字幕请求时，复用上一次的进度或译文。
@@ -14,16 +15,18 @@ Shadowrocket 的 YouTube 中文字幕模块。
 
 ## Shadowrocket 用法
 
-在 Shadowrocket 进入 **配置 → 模块 → ＋**，粘贴模块地址，下载并启用。 [复制最新版模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/v2.0.0/hybrid/yt-caption-hybrid-hans-v2.0.0-test.sgmodule)
+[复制自动续译测试版模块地址](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/hybrid/v2.0.1-test/yt-caption-auto-hans-v2.0.1-test.sgmodule) · [v2.0.1 测试说明](hybrid-auto/README.md)
+
+在 Shadowrocket 进入 **配置 → 模块 → ＋**，粘贴模块地址，下载并只启用一版。 [复制 v2.0.0 模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/v2.0.0/hybrid/yt-caption-hybrid-hans-v2.0.0-test.sgmodule)
 
 播放一支有 CC 的 YouTube 视频，选择 **字幕 → 自动翻译 → 繁體中文**，播放器会显示简体字幕。
 
 ## 源码和测试
 
-最新版的脚本、配置和测试在 [hybrid](hybrid/) 目录。当前发布使用 v2.0.0 测试包，离线测试与设备验证范围见 [版本说明](hybrid/README.md)。
+v2.0.1 在 [hybrid-auto](hybrid-auto/) 目录，自动续译已通过离线测试，iPad 实播待验证。v2.0.0 原文件保留在 [hybrid](hybrid/) 目录。
 
 ```sh
-node --test hybrid/test/hybrid.test.cjs
+node --test hybrid-auto/test/hybrid.test.cjs hybrid/test/hybrid.test.cjs
 ```
 
 ## 来源
