@@ -1,0 +1,11 @@
+#!name=YouTube 简体字幕・官方优先 v2.0.0 测试版
+#!desc=选「自动翻译 → 繁體中文」看简体。核对原轨时间，复用官方译文，缺句由缓存和 Google 补齐。请停用旧字幕模块。
+#!version=2.0.0-test
+#!arguments=mode:single,debug:translate
+#!arguments-desc=繁中入口固定显示简体单语。其他目标沿用原模式。诊断日志仅包含状态和计数。
+
+[Script]
+yt-hybrid-2-request = type=http-request,pattern=^https:\/\/www\.youtube\.com\/api\/timedtext\?(?:[^#]*&)?(?:tlang|__sryt)=,requires-body=false,timeout=12,engine=jsc,argument=mode={{{mode}}}&debug={{{debug}}},script-path=https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/hybrid/v2.0.0-test/timedtext-hans.js
+
+[MITM]
+hostname = %APPEND% www.youtube.com

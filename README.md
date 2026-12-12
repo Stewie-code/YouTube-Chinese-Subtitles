@@ -4,7 +4,8 @@ Shadowrocket 的 YouTube 中文字幕模块。
 
 ## 版本
 
-- [v1.0.4](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.4) **最新** · 单独补译缺句。字幕接近齐全时，先显示已经译好的简体。
+- [v2.0.0](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v2.0.0) **最新** · 优先使用 YouTube 官方译文，缺句自动补译。
+- [v1.0.4](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.4) · 单独补译缺句。字幕接近齐全时，先显示已经译好的简体。
 - [v1.0.3](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.3) · 选择「繁體中文」后显示简体字幕。
 - [v1.0.2](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.2) · 播放器重试字幕请求时，复用上一次的进度或译文。
 - [v1.0.1](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v1.0.1) · 加入繁体整轨准备，长字幕可从本机缓存接着翻译。
@@ -13,16 +14,16 @@ Shadowrocket 的 YouTube 中文字幕模块。
 
 ## Shadowrocket 用法
 
-在 Shadowrocket 进入 **配置 → 模块 → ＋**，粘贴模块地址，下载并启用。 [复制最新版模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/v1.0.4/surge-flow/yt-caption-surge-flow.sgmodule)
+在 Shadowrocket 进入 **配置 → 模块 → ＋**，粘贴模块地址，下载并启用。 [复制最新版模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/v2.0.0/hybrid/yt-caption-hybrid-hans-v2.0.0-test.sgmodule)
 
-播放一支有 CC 的 YouTube 视频，选择 **字幕 → 自动翻译 → 繁體中文**，v1.0.4 会显示简体字幕。
+播放一支有 CC 的 YouTube 视频，选择 **字幕 → 自动翻译 → 繁體中文**，播放器会显示简体字幕。
 
 ## 源码和测试
 
-脚本、配置和测试在 [surge-flow](surge-flow/) 目录。每个版本的设备验证范围和行为记录在 [版本说明](surge-flow/README.md)。
+最新版的脚本、配置和测试在 [hybrid](hybrid/) 目录。当前发布使用 v2.0.0 测试包，离线测试与设备验证范围见 [版本说明](hybrid/README.md)。
 
 ```sh
-node --test surge-flow/test/timedtext-flow.test.cjs
+node --test hybrid/test/hybrid.test.cjs
 ```
 
 ## 来源
