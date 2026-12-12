@@ -1,21 +1,56 @@
 # YouTube Chinese Subtitles
 
-通过 Shadowrocket 在 YouTube 原生播放器中显示简体中文字幕。
+适用于 Shadowrocket 的 YouTube 简体中文字幕模块。在 YouTube 里选择 **自动翻译 → 繁體中文**，就能用原生播放器看简体字幕。想对照原文时，直接切回视频自带的字幕即可。
 
-[下载最新版](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/latest) · [所有版本与更新记录](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)
+[下载最新正式版](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/latest) · [测试版与更新记录](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)
 
-## 使用方法
+## 适用场景
 
-1. 在发布页的 **Assets** 中复制 `.sgmodule` 文件的链接。
-2. 打开 **Shadowrocket → 配置 → 模块 → ＋**，粘贴链接并下载。启用模块，确认已配置并信任 HTTPS 解密证书。
-3. 在 YouTube 播放有 CC 的视频，选择 **字幕 → 自动翻译 → 繁體中文**，即可查看简体字幕。
+有些视频的英文 CC 可以正常播放，切到中文字幕却提示「载入字幕时发生错误」。只要还能取得原字幕，模块就能沿用它的时间轴，优先采用 YouTube 已经翻译好的片段，再尝试补齐缺失的部分。
 
-## 工作原理
+- **已有繁体译文时**，模块在设备上将它转换为简体，按原来的时间显示。
+- **官方译文不完整时**，模块保留能对齐的部分，从本机缓存查找其余片段，再把仍然缺少的原文交给 Google 翻译。
+- **中文翻译请求失败时**，模块可以直接从英文字幕生成简体中文。原字幕可以由作者上传，也可以由 YouTube 自动生成。
 
-模块按时间轴匹配原字幕和 YouTube 官方译文。缺失的片段优先从本机缓存恢复，其余片段交给 Google 翻译。模块使用 OpenCC 词表在设备上将繁体转为简体。
+模块需要视频本身提供可读取的字幕轨。只有音频、没有字幕轨的视频，目前无法通过这个模块生成字幕。
 
-## 来源
+## 在 Shadowrocket 中使用
 
-Shadowrocket 实现参考了 CyberDoctor2023 的 yt-autotrans 对 YouTube 字幕请求的处理流程。 [上游架构说明](https://github.com/CyberDoctor2023/yt-autotrans/blob/8c1720ff5eadbf2415d7b9bd2ceed3756cb8bf18/docs/architecture-and-principles.md)
+1. 打开[最新发布页](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/latest)，展开 **Assets**，复制文件名以 `.sgmodule` 结尾的下载链接。
+2. 进入 **Shadowrocket → 配置 → 模块 → ＋**，粘贴链接，下载并启用。升级时先停用旧的 YouTube 字幕模块，一次只启用一个版本。
+3. 确认当前配置已开启 **HTTPS 解密**，设备已信任 Shadowrocket 的证书。连接 Shadowrocket 后，打开一支带 CC 的视频。
+4. 在 YouTube 播放器里选 **设置 → 字幕 → 自动翻译 → 繁體中文**。菜单里仍写着「繁體中文」，画面上显示的是简体单语字幕。
 
-简体输出使用 OpenCC v1.1.9 的繁转简字词表，随源码保留 Apache 2.0 许可证。 [OpenCC 许可证](vendor/opencc/LICENSE)
+## 长视频和字幕进度
+
+「简体字幕准备中」后面的数字表示**已准备好的字幕段数 / 原字幕总段数**。例如 `673/674` 表示有一段还没准备好，这一段可能出现在视频的任意位置。
+
+| 播放时看到的情况 | 模块如何处理 |
+| --- | --- |
+| 全片字幕已齐 | 一次交给 YouTube 播放。拖动进度条时，播放器按时间轴定位字幕。 |
+| 只差少量字幕 | 当原字幕段和拆分后的短句覆盖率都达到 99%，且最多缺 3 条短句时，先显示已有译文。缺句处暂时留空。 |
+| 仍有较大缺口 | 保存本轮译文，在片头显示准备进度。下次收到新的字幕请求时，从缓存继续补译。 |
+| 翻译服务限流 | 暂停对应服务的请求，等限制解除后再尝试补译。 |
+
+如果进度停住，可以先关闭再打开 **CC**，再确认字幕仍选中「繁體中文」。若播放器仍显示同一份进度，重新打开视频并选择字幕。拖动进度条通常只会改变播放位置，未必会发起新的字幕请求。
+
+[自动续译测试版](hybrid-auto/README.md)会尝试让播放器连续请求字幕，减少手动刷新次数。是否能继续下一轮取决于播放器是否跟随重定向。
+
+## 字幕如何对齐
+
+模块处理 YouTube `/api/timedtext` 接口返回的 `srv3` 字幕。选择繁中自动翻译时，模块会并行请求原字幕和官方译文，按每段的起始时间、持续时长和文字内容判断译文是否可用。
+
+例如，一段英文对白从 **10:00** 开始，持续 **3 秒**。如果对应的中文译文也从 10:00 开始、持续 3 秒，且能唯一匹配，模块就采用这段译文。若官方译文把前后两句话合成了一段，模块会按原字幕的时间分别处理缺句，避免后面的对白跟着错位。
+
+最后，模块使用 OpenCC 字词表在本机完成繁转简，将文字和时间信息交还 YouTube。字幕的显示、隐藏和播放定位都由原生播放器负责。
+
+## 数据与缓存
+
+- **网络请求** · 字幕来自 YouTube。需要 Google 补译时，模块发送待译文字和语言信息，补译请求中不附带 YouTube 视频签名、账号授权信息或 Cookie。
+- **本机存储** · Shadowrocket 在设备上缓存译文，最近保存后 7 天内可复用。缓存有容量上限，空间不足时旧内容可能提前被替换。
+- **问题反馈** · 请附上视频时长、所选字幕语言和出现问题的时间点。如需提供日志，只分享模块输出的状态与计数，避免公开完整请求地址和账号信息。
+
+## 项目参考
+
+- [yt-autotrans](https://github.com/CyberDoctor2023/yt-autotrans/blob/8c1720ff5eadbf2415d7b9bd2ceed3756cb8bf18/docs/architecture-and-principles.md) 提供了 YouTube 字幕请求处理流程的设计参考。
+- [OpenCC](https://github.com/BYVoid/OpenCC) 提供繁转简字词表，随源码保留 [Apache 2.0 许可证](vendor/opencc/LICENSE)。
