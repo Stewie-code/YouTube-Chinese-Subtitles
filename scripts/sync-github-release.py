@@ -126,8 +126,6 @@ def main():
     require(git(args.repo, "remote", "get-url", "origin").decode().strip().removesuffix(".git") == REPO_URL,
             "The checkout must point to the subtitle repository on GitHub.")
     commit = git(args.repo, "rev-parse", f"refs/tags/{args.tag}^{{commit}}").decode().strip()
-    require(f"/releases/tag/{args.tag}".encode() in git(args.repo, "show", "main:README.md"),
-            "Add this version to the main README before syncing.")
     require(subprocess.run(["git", "merge-base", "--is-ancestor", commit, "main"], cwd=args.repo).returncode == 0,
             "The release tag must be included in main.")
     module, archive = args.module.read_bytes(), args.archive.read_bytes()
