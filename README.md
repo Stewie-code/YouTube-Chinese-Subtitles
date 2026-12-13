@@ -54,3 +54,7 @@
 
 - [yt-autotrans](https://github.com/CyberDoctor2023/yt-autotrans/blob/8c1720ff5eadbf2415d7b9bd2ceed3756cb8bf18/docs/architecture-and-principles.md) 提供了 YouTube 字幕请求处理流程的设计参考。
 - [OpenCC](https://github.com/BYVoid/OpenCC) 提供繁转简字词表，随源码保留 [Apache 2.0 许可证](vendor/opencc/LICENSE)。
+
+## 开源许可证
+
+本项目自有代码采用 [MIT 许可证](LICENSE)。第三方内容仍适用各自的条款，包括 `vendor/opencc/` 下的 OpenCC 字词表以及打包进生成脚本的 OpenCC 数据，均沿用 [Apache 2.0 许可证](vendor/opencc/LICENSE)。
