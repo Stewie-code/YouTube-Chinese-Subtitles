@@ -2,6 +2,20 @@
 
 v2.0.1 及更早版本见 [Releases](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)。
 
+## v2.1.3
+
+这一版以稳定性和排查问题为主。
+
+- 微软整体偏慢时，不再同时补发全部请求。最多两个偏慢的请求同时补发。
+- 单次 400、408 或服务器错误不再让微软暂停 60 秒。只在限流或被拒绝时暂停。
+- 日志加入 `ms_failures` 和 `ms_pause_s`，说明微软失败的原因和剩余暂停时间。
+- 逐句补译时也接受「GPT-5」这类保持原样的短名称。
+- 原样返回的日语句子不再被当作中文。
+- 脚本中途被系统终止后，播放器重试时直接接手，不再空等。
+- 新增测试，确认生成的脚本与源码一致。
+
+**验证**：47 项离线测试通过，并用合成字幕连接过真实翻译接口。尚未在设备上实播。
+
 ## v2.1.2
 
 - **固定安装地址**：[模块链接](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule)以后不再变化，在小火箭里更新模块即可换到新版。
@@ -9,7 +23,7 @@ v2.0.1 及更早版本见 [Releases](https://github.com/Stewie-code/YouTube-Chin
 - 微软请求明显偏慢、连接中断或出现服务器错误时补发一次，先返回的结果优先。
 - 日志加入 `google_ms` 和 `microsoft_ms`，显示各服务的耗时。
 
-**验证**：40 项离线测试通过，并用合成字幕连接过真实翻译接口。尚未在设备上实播。
+**验证**：40 项离线测试通过。iPad 实播日志显示一支影片的 1,049 条字幕在约 4.8 秒内全部译完。
 
 ## v2.1.1
 

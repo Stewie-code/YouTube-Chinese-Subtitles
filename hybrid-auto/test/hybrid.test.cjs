@@ -722,3 +722,97 @@ test('the update-in-place module points at a pinned copy of the current script',
   const version = /^#!version=(\d+\.\d+\.\d+)$/m.exec(module)[1];
   assert.ok(script.includes('[YT Auto ' + version + ']'), 'Module and script versions differ');
 });
+
+// Translate any line through Google, for sources other than the English cues.
+function googleLines(translate, delay = 300) {
+  return call => {
+    const query = new URLSearchParams(call.method === 'post' ? call.body : new URL(call.url).search).get('q');
+    return ok(JSON.stringify([query.split('\n').map(line => {
+      const [, mark, text] = /^(〔\d+〕)?(.*)$/.exec(line);
+      return [(mark || '') + translate(text) + '\n'];
+    })]), delay);
+  };
+}
+const plainTrack = lines => '<timedtext format="3"><head></head><body>' +
+  lines.map((text, i) => '<p t="' + i * 3000 + '" d="2900">' + text + '</p>').join('') + '</body></timedtext>';
+const manual = clean.replace('&kind=asr', '');
+
+test('a uniformly slow Microsoft does not double the number of requests', async () => {
+  for (const delay of [1500, 2200, 2600]) {
+    const run = nativeFixture();
+    const active = [];
+    let peak = 0;
+    const result = await run(await run.redirect(), serve({ candidate: limited(60), sourceDelay: 1000, fallback: () => limited(60) }), {}, call => {
+      active.push(call.at + delay);
+      peak = Math.max(peak, active.filter(end => end > call.at).length);
+      return microsoft(() => {}, delay)(call);
+    });
+    assert.ok(peak <= 8, 'Peak ' + peak);
+    assert.ok(result.backup.length <= 14, delay + ' ms sent ' + result.backup.length);
+  }
+});
+
+test('one bad or timed-out Microsoft request does not pause the service', async () => {
+  for (const [status, paused] of [[400, false], [408, false], [500, false], [429, true], [403, true]]) {
+    const store = new Map(), run = nativeFixture(store);
+    let posts = 0;
+    const result = await run(await run.redirect(), serve({ track: srv3(400), candidate: limited(60), fallback: () => limited(60) }), {},
+      call => ++posts === 1 ? { statusCode: status, body: '' } : microsoft()(call));
+    assert.equal(store.has('yt-sr-auto-ms-pause-1'), paused, String(status));
+    assert.match(result.logs.at(-1), new RegExp('ms_failures=.*http_' + status));
+    if (status === 408 || status === 500) assertComplete(result, () => false, 400);
+  }
+});
+
+test('a paused Microsoft is visible in the log', async () => {
+  const store = new Map([['yt-sr-auto-ms-pause-1', JSON.stringify({ until: 1_030_000 })]]), run = nativeFixture(store);
+  const result = await run(await run.redirect(), serve({ track: srv3(20), candidate: limited(60), fallback: () => limited(60) }));
+  assert.equal(result.backup.length, 0);
+  assert.match(result.logs.at(-1), / ms_pause_s=\d+ .*ms_failures=paused/);
+  assert.match(result.output.response.body, /翻译限流/);
+});
+
+test('a short name survives a request for a single line', async () => {
+  const run = nativeFixture();
+  const url = manual + '&tlang=zh-Hant';
+  const result = await run(await run.redirect(url), serve({
+    source: manual, url, track: plainTrack(['Hello there my friend', 'GPT-5']), candidate: limited(60),
+    fallback: googleLines(text => text === 'GPT-5' ? text : '你好')
+  }));
+  assert.match(tag(result), /^translated;.*cues=2\/2/);
+});
+
+test('an echoed Japanese line is not Chinese, but a Japanese title inside Chinese is', async () => {
+  const run = nativeFixture();
+  const echo = 'これは本当に大きな問題だと思います';
+  const url = manual + '&tlang=zh-Hant';
+  const handler = serve({
+    source: manual, url, track: plainTrack([echo, '東京大学', '映画を見た']), candidate: limited(60),
+    fallback: googleLines(text => text === echo ? echo : text === '東京大学' ? '東京大學' : '我看了電影《となり》這部片')
+  });
+  const first = await run(await run.redirect(url), handler);
+  const result = await run(first.output.response.headers.Location, handler);
+  assert.match(tag(result), /^partial;.*cues=2\/3/);
+  assert.match(result.output.response.body, /东京大学/);
+  assert.match(result.output.response.body, /我看了电影《となり》这部片/);
+});
+
+test('a retry takes over from a script that was killed', async () => {
+  const store = new Map(), run = nativeFixture(store);
+  const marker = await run.redirect();
+  const [key, value] = [...store].find(([, text]) => text.includes('"phase":"redirect"'));
+  store.set(key, JSON.stringify({ ...JSON.parse(value), phase: 'working', owner: 'killed', workingUntil: 1_009_000 }));
+  run.advance(8000);
+  const result = await run(marker, serve({ track: srv3(20), candidate: ok(official(20)), sourceDelay: 500 }));
+  assertComplete(result, () => true, 20);
+  assert.ok(result.finishedAt < 3000, String(result.finishedAt));
+});
+
+test('the generated script matches its source', () => {
+  const root = path.join(__dirname, '../..');
+  const output = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'yt-hans-')), 'timedtext-hans.js');
+  require('node:child_process').execFileSync(process.execPath, [path.join(root, 'scripts/build-simplified.cjs'), 'hybrid-auto/timedtext.js', output]);
+  const same = fs.readFileSync(output, 'utf8') === fs.readFileSync(path.join(root, 'hybrid-auto/timedtext-hans.js'), 'utf8');
+  fs.rmSync(path.dirname(output), { recursive: true });
+  assert.ok(same, 'Run scripts/build-simplified.cjs');
+});

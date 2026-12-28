@@ -1,4 +1,4 @@
-# YouTube 简体字幕 · v2.1.2
+# YouTube 简体字幕 · v2.1.3
 
 [复制 Shadowrocket 模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule)。地址固定，以后在小火箭里更新模块即可。
 
@@ -24,7 +24,7 @@
 
 ## 日志
 
-在 VPN 日志筛选 `[YT Auto 2.1.2]`。只需分享这些状态行，其他日志可能包含完整地址、签名和账号资料。
+在 VPN 日志筛选 `[YT Auto 2.1.3]`。只需分享这些状态行，其他日志可能包含完整地址、签名和账号资料。
 
 | 字段 | 表示什么 |
 |---|---|
@@ -35,6 +35,8 @@
 | `google=` / `microsoft=` | 本轮各服务译出的字幕条数 |
 | `google_ms=` / `microsoft_ms=` | 各服务单次请求的最短与最长耗时 |
 | `failures=` | `unchanged` 原样返回，`sorry` / `blocked` 限流 |
+| `ms_failures=` | 微软失败的原因，`http_` 后面是状态码，`paused` 表示仍在冷却，`unchanged` 表示译文未采用 |
+| `ms_pause_s=` | 微软还要暂停多少秒，0 表示正常 |
 | `official=429` | YouTube 自己的中文翻译被限流，模块改用上面两个服务 |
 
 ## 限制
@@ -45,7 +47,7 @@
 
 ## 验证范围
 
-40 项离线测试通过。另用英德混合的合成字幕连接真实的 Google 与微软接口，在 Google 限流时译完 509 条和 1,716 条字幕。v2.1.1 的 iPad 实播日志显示一支影片的 509 条字幕在约 6.9 秒内全部译完。v2.1.2 和更长的影片尚未在设备上验证，也未重跑需要 macOS 的 JavaScriptCore 测试。
+47 项离线测试通过。另用英德混合的合成字幕连接真实的 Google 与微软接口，在 Google 限流时译完 509 条和 1,716 条字幕。v2.1.2 的 iPad 实播日志显示一支影片的 1,049 条字幕在约 4.8 秒内全部译完。v2.1.3 和更长的影片尚未在设备上验证，也未重跑需要 macOS 的 JavaScriptCore 测试。
 
 ```sh
 node scripts/build-simplified.cjs hybrid-auto/timedtext.js hybrid-auto/timedtext-hans.js
