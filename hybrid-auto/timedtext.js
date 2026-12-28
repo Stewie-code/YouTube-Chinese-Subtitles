@@ -1,4 +1,4 @@
-/* Shadowrocket 2.0.1-test. Bounded automatic continuation for srv3 captions. */
+/* Shadowrocket 2.1.0-test. Bounded automatic continuation for srv3 captions. */
 (function () {
   "use strict";
 
@@ -7,7 +7,7 @@
   const INTENT_TTL = 120_000;
   const RELOAD_TTL = 60_000;
   const MAX_ROUNDS = 4;
-  const CHAIN_TTL = 40_000;
+  const CHAIN_TTL = 24_000;
   const CHAIN_POST_LIMIT = 48;
   const CHAIN_GET_LIMIT = 16;
   const REPLAY_TTL = 30_000;
@@ -25,6 +25,17 @@
   const LONG_GET_LIMIT = 8;
   const LONG_GET_WORKERS = 2;
   const LONG_WORKERS = 4;
+  // A single run must answer before the module's 12 s script timeout.
+  const RUN_LIMIT = 10_800;
+  const RUN_STARTED = Date.now();
+  const MICROSOFT = "https://edge.microsoft.com/translate/translatetext?isEnterpriseClient=false";
+  const MICROSOFT_PAUSE_KEY = "yt-sr-auto-ms-pause-1";
+  const MICROSOFT_BATCH_CHARS = 8_000;
+  const MICROSOFT_BATCH_ITEMS = 200;
+  const MICROSOFT_POST_LIMIT = 16;
+  const MICROSOFT_WORKERS = 4;
+  const BACKUP_IDLE_MS = 800;
+  const BACKUP_RESERVE_MS = 3_000;
   const SINGLE_CUE_LIMIT = 3;
   const INDIVIDUAL_LIMIT = 8;
   const PLAYABLE_COVERAGE = 0.99;
@@ -41,7 +52,7 @@
   }
 
   function log(text) {
-    console.log("[YT Auto 2.0.1] " + text);
+    console.log("[YT Auto 2.1.0] " + text);
   }
 
   function fingerprint(value) {
@@ -243,7 +254,9 @@
   async function fetchPair(request, state) {
     const started = Date.now();
     const timed = result => ({ ...result, elapsed: Date.now() - started });
-    const original = fetchSource(request.clean).then(timed);
+    const original = fetchSource(request.clean).then(result =>
+      // One quick retry for a transient failure. Never retry a refusal or limit.
+      result.status >= 500 && !retryAfter(result.headers) ? fetchSource(request.clean) : result).then(timed);
     const probe = fetchOfficial(request, state).catch(() => ({ status: 502 })).then(timed);
     const source = await original;
     // Start fallback promptly even if the translation endpoint hangs.
@@ -274,10 +287,6 @@
       const intent = claimIntent(saved, "working");
       if (!intent) return pendingReply(undefined, simplified);
       const { state } = intent;
-      if (state.checkpoint) {
-        if (Date.now() - state.started >= CHAIN_TTL - 3500) return stopChain(intent, "time_limit");
-        if (readStore(GOOGLE_PAUSE_KEY)?.until > Date.now()) return stopChain(intent, "paused", true);
-      }
       if (simplified) log(`round=${state.reloads + 1} start=1 previous=${state.checkpoint?.translated || 0}`);
       const { source, official } = await fetchPair(request, intent.state);
       if (!ownsIntent(intent)) return pendingReply(undefined, simplified);
@@ -386,12 +395,11 @@
         const ready = paragraphs.filter(p => p.items.every(item => translations.has(item.text))).length;
         const translated = track.cues.filter(cue => translations.has(cue.text)).length;
         const full = translated === track.cues.length;
-        if (paragraphs.length === receipt.total && ready >= receipt.ready && (full ||
-            (receipt.playablePartial && isPlayablePartial(ready, paragraphs.length, translated, track.cues.length)))) {
+        if (paragraphs.length === receipt.total && ready >= receipt.ready && (full || receipt.playablePartial)) {
           log(full ? "replay=complete_cache" : "replay=partial_cache");
           const tag = `${full ? "translated" : "partial"}; long=${receipt.long}; cues=${ready}/${paragraphs.length}`;
           const summary = { ...receipt, full, playablePartial: !full, ready };
-          return finishIntent(claimed, sourceResponse(source, render(track, translations, receipt.options, ""), tag), summary);
+          return finishIntent(claimed, sourceResponse(source, render(track, translations, receipt.options, "", partialNotice(ready, paragraphs.length)), tag), summary);
         }
       }
     } catch (_) {
@@ -485,6 +493,7 @@
 
   function adjustAsrItems(items) {
     const original = items.map(item => item.text);
+    for (const item of items) item.original = item.text;
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       const next = items[index + 1];
@@ -523,8 +532,16 @@
   function usableChinese(source, text) {
     if (typeof text !== "string" || !text.trim()) return false;
     if (/[\u3400-\u9fff\uf900-\ufaff]/.test(text)) return true;
-    // A number or punctuation can legitimately be identical in both languages.
-    return !/[\p{L}]/u.test(source) && text.trim() === source.trim();
+    // Numbers, punctuation and short names ("GPT-5", "iPhone 17 Pro") can
+    // legitimately be identical in both languages.
+    const plain = value => value.toLowerCase().replace(/[\s\p{P}]+/gu, "");
+    if (!/\p{L}/u.test(source)) return text.trim() === source.trim() || (!!plain(source) && plain(text) === plain(source));
+    const words = source.trim().split(/\s+/);
+    return words.length <= 4 && words.every(word => /[\p{Lu}\d]/u.test(word)) && plain(text) === plain(source);
+  }
+
+  function partialNotice(ready, total, paused = false) {
+    return ready < total && ready / total < PLAYABLE_COVERAGE ? `〔已译 ${ready}/${total}，${paused ? "翻译限流，请稍后重开字幕" : "重开字幕可续译"}〕` : "";
   }
 
   function checkedCache(text, saved, simplified) {
@@ -591,15 +608,20 @@
     return attribute(attrs, "id") === "1" ? "<" + tag + setAttributes(attrs, changes[tag]) + "/>" : "<" + tag + attrs + "/>";
   }
 
-  function render(track, translations, options, diagnostic) {
+  function render(track, translations, options, diagnostic, notice = "") {
     let body = track.xml[2].replace(track.regex, (original, attrs, inner, index) => {
       const match = track.paragraphs.get(index);
       if (!match || !match.items.length) return match?.spacer ? "" : original;
       const pieces = [];
       for (const item of match.items) {
         const translated = diagnostic || translations.get(item.text);
-        if (!translated) continue;
-        let text = options.simplified ? simplifyText(translated) : translated;
+        // Never leave a silent hole: an untranslated line keeps its source text.
+        if (!translated && !options.simplified) continue;
+        let text = !translated ? item.original || item.text : options.simplified ? simplifyText(translated) : translated;
+        if (notice) {
+          text = notice + "\n" + text;
+          notice = "";
+        }
         if (!diagnostic && options.mode === "dual") text = item.text + "\n" + text;
         if (!diagnostic && options.mode === "reverse") text = text + "\n" + item.text;
         pieces.push('<p' + item.attrs + '><s ac="0">' + escapeText(text) + '</s></p>');
@@ -789,6 +811,70 @@
     });
   }
 
+  function backupRequest(method, options, time) {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve({ status: 0 }), time);
+      try {
+        $httpClient[method]({ policy: "DIRECT", timeout: Math.ceil(time / 1_000), ...options }, (error, response, body) => {
+          clearTimeout(timer);
+          resolve({ status: error ? 0 : responseStatus(response), headers: response?.headers, body });
+        });
+      } catch (_) {
+        clearTimeout(timer);
+        resolve({ status: 0 });
+      }
+    });
+  }
+
+  function pauseBackup(result) {
+    writeStore(MICROSOFT_PAUSE_KEY, { until: retryAfter(result?.headers) || Date.now() + DEFAULT_GOOGLE_PAUSE_MS });
+  }
+
+  // Microsoft takes and returns JSON arrays, so alignment needs no markers.
+  // Work backwards: Google fills the track from the start at the same time.
+  async function runBackup({ pending, active, deadline, language, accept, counts }) {
+    const time = () => Math.min(4_000, deadline - Date.now());
+    if (!active() || time() < 500 || readStore(MICROSOFT_PAUSE_KEY)?.until > Date.now()) return;
+    const batches = [];
+    let size = Infinity;
+    for (const item of pending().reverse()) {
+      const text = item.text.replace(/\s+/g, " ");
+      if (text.length > MICROSOFT_BATCH_CHARS) continue;
+      if (size + text.length > MICROSOFT_BATCH_CHARS || batches[batches.length - 1].length >= MICROSOFT_BATCH_ITEMS) {
+        batches.push([]);
+        size = 0;
+      }
+      batches[batches.length - 1].push({ text: item.text, sent: text });
+      size += text.length;
+    }
+    let stopped = false;
+    const running = () => !stopped && active() && time() >= 500;
+    await eachConcurrent(batches.slice(0, MICROSOFT_POST_LIMIT), MICROSOFT_WORKERS, running, async batch => {
+      const missing = new Set(pending().map(item => item.text));
+      const items = batch.filter(item => missing.has(item.text));
+      if (!items.length) return;
+      counts.backup++;
+      const result = await backupRequest("post", {
+        url: MICROSOFT + (language.source === "auto" ? "" : "&from=" + encodeURIComponent(language.source)) + "&to=" + language.target,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(items.map(item => item.sent))
+      }, time());
+      if (result.status !== 200) {
+        // A refusal stops this service. A timeout or server error loses one batch.
+        if (result.status >= 300 && result.status < 500) {
+          stopped = true;
+          pauseBackup(result);
+        }
+        return;
+      }
+      try {
+        const rows = JSON.parse(result.body);
+        if (!Array.isArray(rows) || rows.length !== items.length) return;
+        accept(new Map(rows.map((row, index) => [items[index].text, cleanText(String(row?.translations?.[0]?.text || ""))])));
+      } catch (_) { /* An invalid backup reply leaves these lines pending. */ }
+    });
+  }
+
   async function eachConcurrent(items, limit, active, visit) {
     let index = 0;
     async function worker() {
@@ -861,10 +947,13 @@
           const outcome = await googleRequest(job.method, options, items, due, { strict: true });
           if (post && outcome.kind === "ok") successfulLatency = Math.max(successfulLatency, Date.now() - sent);
           accept(outcome);
-          if (!active() || outcome.kind === "ok" || !post) return;
+          if (!active() || !post) return;
 
           const pending = items.filter(item => !translate.has(item.text));
           if (!pending.length) return;
+          // Google sometimes answers 200 with part of a batch still in English,
+          // and repeats that for the same body. Smaller batches change the body.
+          if (outcome.kind === "ok") outcome.kind = "unchanged";
           if (outcome.kind === "method") {
             const parts = batchBySize(pending, 5_000, LONG_GET_LIMIT);
             queue.unshift(...parts.map(part => ({ items: part, method: "get" })));
@@ -941,7 +1030,7 @@
     const longTrack = source.body.length >= 240_000 || track.cues.length >= 900 ||
       /chunked/i.test(headerValue(source.headers, "Transfer-Encoding") || "");
     const budget = longTrack ? 7_000 : 7_500;
-    const deadline = simplified ? Math.min(started + budget, state.started + CHAIN_TTL) : started + budget;
+    const deadline = simplified ? Math.min(started + budget, RUN_STARTED + RUN_LIMIT) : started + budget;
     const fullTrackRequired = (longTrack || simplified) && options.mode === "single";
     if (sameLanguage) {
       const total = [...track.paragraphs.values()].filter(p => p.items.length).length;
@@ -953,7 +1042,9 @@
         { full: true, ready: total, total, options, long: Number(longTrack), fromSource: true });
     }
     const stamp = simplified ? trackStamp(track) : undefined;
-    if (previousRound && stamp !== previousRound.stamp) return stopChain(intent, "source_changed");
+    // Entries are keyed by their text, so they stay valid for the current track.
+    // Show what matches it, but do not keep the player on this chain.
+    let chainStop = previousRound && stamp !== previousRound.stamp ? "source_changed" : "";
     const cache = captionCache(request, state);
     const records = cacheTracks(cache);
     const previous = records.find(record => record.track === cache.track);
@@ -982,17 +1073,17 @@
 
     const cached = track.cues.filter(cue => translations.has(cue.text)).length - aligned;
     if (previousRound && (cached < previousRound.translated || track.cues.length !== previousRound.cues)) {
-      return stopChain(intent, "cache_changed");
+      chainStop = chainStop || "cache_changed";
     }
     const maxPostSize = longTrack ? 16_000 : 12_000;
     const postSize = longTrack ? Math.min(maxPostSize, Math.max(2_000, Number(previous?.postSize) || maxPostSize)) : maxPostSize;
     const excluded = [];
     const batches = simplified && items.length <= SINGLE_CUE_LIMIT ? [] : batchBySize(items, postSize, LONG_POST_LIMIT, excluded);
     if (longTrack && cached && (!simplified || batches.length > 1)) useAllWorkers(batches);
-    const url = GOOGLE + "&sl=" + encodeURIComponent(translationLanguage(state.source)) + "&tl=" + encodeURIComponent(translationLanguage(state.target));
+    const url = GOOGLE + "&sl=" + encodeURIComponent(translationLanguage(state.source)) + "&tl=" + encodeURIComponent(simplified ? "zh-CN" : translationLanguage(state.target));
     const failures = new Set();
     const counts = {
-      post: 0, get: 0, splits: 0, retries: 0,
+      post: 0, get: 0, splits: 0, retries: 0, backup: 0,
       maxPost: Math.min(LONG_POST_LIMIT, CHAIN_POST_LIMIT - (previousRound?.post || 0)),
       maxGet: Math.min(LONG_GET_LIMIT, CHAIN_GET_LIMIT - (previousRound?.get || 0))
     };
@@ -1001,8 +1092,11 @@
     let blocked = pauseUntil > Date.now();
     if (blocked) failures.add("blocked");
     let finished = false;
+    const open = () => !finished && Date.now() < deadline && ownsIntent(intent);
+    const pending = () => items.filter(item => !translations.has(item.text));
+    let backupAdded = 0;
     const active = () => {
-      if (finished || blocked || Date.now() >= deadline || !ownsIntent(intent)) return false;
+      if (blocked || !open()) return false;
       const sharedPause = readStore(GOOGLE_PAUSE_KEY)?.until;
       if (!Number.isFinite(sharedPause) || sharedPause <= Date.now()) return true;
       pauseUntil = sharedPause;
@@ -1021,6 +1115,9 @@
           }
           translations.set(text, translated);
         }
+        if (simplified && !pending().length) return finish(false);
+        const echoed = [...outcome.result.keys()].filter(text => !translations.has(text)).length;
+        if (echoed > INDIVIDUAL_LIMIT) startBackup();
       }
       if (outcome.kind !== "ok") failures.add(outcome.kind);
       if (["sorry", "redirect", "blocked"].includes(outcome.kind)) {
@@ -1028,31 +1125,65 @@
         const current = readStore(GOOGLE_PAUSE_KEY)?.until;
         pauseUntil = Math.max(pauseUntil, Number.isFinite(current) ? current : 0, outcome.pause || Date.now() + DEFAULT_GOOGLE_PAUSE_MS);
         writeStore(GOOGLE_PAUSE_KEY, { until: pauseUntil });
+        startBackup();
       }
     }
 
+    function acceptBackup(result) {
+      if (finished) return;
+      for (const [text, translated] of result) {
+        if (translations.has(text) || !usableChinese(text, translated)) continue;
+        translations.set(text, translated);
+        backupAdded++;
+      }
+      if (!pending().length) finish(false);
+    }
+
+    let backup;
+    function startBackup() {
+      if (!simplified || !pending().length) return backup;
+      if (!backup) backup = runBackup({
+        pending, active: open, deadline, accept: acceptBackup, counts,
+        language: { source: translationLanguage(state.source) === "zh-TW" ? "zh-Hant" : state.source, target: "zh-Hans" }
+      }).catch(() => {});
+      return backup;
+    }
+
     const timer = setTimeout(() => finish(true), Math.max(0, deadline - Date.now()));
+    const known = translations.size;
+    // Start the second service early if Google has not answered yet, or if it still has
+    // work left when only enough time for one more service call remains.
+    const timers = !simplified || !items.length ? [] : [
+      setTimeout(() => { if (translations.size === known) startBackup(); }, BACKUP_IDLE_MS),
+      setTimeout(startBackup, Math.max(0, deadline - Date.now() - BACKUP_RESERVE_MS))
+    ];
     function finish(timedOut) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      for (const extra of timers) clearTimeout(extra);
       if (!ownsIntent(intent)) return pendingReply(undefined, simplified);
       if (timedOut) failures.add("timeout");
       const translated = track.cues.filter(cue => translations.has(cue.text)).length;
       const missing = track.cues.length - translated;
       const paragraphs = [...track.paragraphs.values()].filter(paragraph => paragraph.items.length);
       const ready = paragraphs.filter(paragraph => paragraph.items.every(item => translations.has(item.text))).length;
-      const playablePartial = simplified && isPlayablePartial(ready, paragraphs.length, translated, track.cues.length);
+      const nearlyComplete = simplified && isPlayablePartial(ready, paragraphs.length, translated, track.cues.length);
+      // A source that changed mid-chain may be truncated: never call it complete.
+      const uncertain = chainStop === "source_changed";
+      const playablePartial = simplified && (missing > 0 || uncertain);
       const added = translated - cached - aligned;
       const retrySmaller = longTrack && !!missing && !blocked && (failures.has("size") ||
         (added === 0 && [...failures].some(recoverable)));
       const nextSize = retrySmaller ? Math.max(2_000, Math.floor(postSize / 2)) : postSize;
       const savedNew = (added > 0 || aligned > 0 || nextSize !== postSize) && saveCache(cache, translations, fingerprints, longTrack ? nextSize : undefined);
-      if (simplified && missing) {
+      if (playablePartial) {
         const totalPost = counts.post + (previousRound?.post || 0);
         const totalGet = counts.get + (previousRound?.get || 0);
         pauseUntil = Math.max(pauseUntil, Number(readStore(GOOGLE_PAUSE_KEY)?.until) || 0);
-        let stop = blocked || pauseUntil > Date.now() ? "paused" :
+        // A nearly complete track is worth more now than after another round.
+        let stop = chainStop ? chainStop : nearlyComplete ? "playable" :
+          (blocked || pauseUntil > Date.now()) && !backupAdded ? "paused" :
           translated <= cached ? "no_progress" :
           round >= MAX_ROUNDS ? "round_limit" :
           Date.now() - state.started >= CHAIN_TTL - 3500 ? "time_limit" :
@@ -1065,7 +1196,7 @@
           });
           if (next) {
             log(`result=continue round=${round} next=${round + 1} ready=${ready}/${paragraphs.length} ` +
-              `cached=${cached} aligned=${aligned} google=${added} missing=${missing} saved=1 ` +
+              `cached=${cached} aligned=${aligned} google=${added - backupAdded} microsoft=${backupAdded} missing=${missing} saved=1 ` +
               `post=${counts.post} get=${counts.get} work_ms=${Date.now() - started}` +
               (failures.size ? ` failures=${[...failures].join(",")}` : ""));
             return complete({ response: redirect(redirectUrl(request.clean, next)) });
@@ -1082,13 +1213,14 @@
         }
       }
       const paused = Math.max(0, Math.ceil((pauseUntil - Date.now()) / 1000));
-      const diagnostic = translated === 0 && options.diagnostics && failures.size ? diagnosticText(failures) : "";
-      const result = !missing ? "translated" : fullTrackRequired && !playablePartial ? "preparing" :
-        diagnostic ? "diagnostic" : translated ? "partial" : "source";
+      const diagnostic = !simplified && translated === 0 && options.diagnostics && failures.size ? diagnosticText(failures) : "";
+      const result = !missing && !uncertain ? "translated" : fullTrackRequired && !playablePartial ? "preparing" :
+        diagnostic ? "diagnostic" : translated || simplified ? "partial" : "source";
+      const notice = playablePartial ? partialNotice(ready, uncertain ? Math.max(paragraphs.length, previousRound.total) : paragraphs.length, paused > 0) : "";
       let body;
       if (result !== "source" && result !== "preparing") {
         try {
-          body = render(track, translations, options, diagnostic);
+          body = render(track, translations, options, diagnostic, notice);
         } catch (_) {
           log("result=render_error");
           return finishIntent(intent, fullTrackRequired ? progressResponse(0, paragraphs.length, paused, "prepare_error", simplified) : sourceResponse(source));
@@ -1098,7 +1230,7 @@
         `missing=${missing} ready=${ready}/${paragraphs.length} post=${counts.post} get=${counts.get} ` +
         `splits=${counts.splits} retries=${counts.retries} pause_s=${paused}` +
         ` work_ms=${Date.now() - started} round=${round}` +
-        (simplified ? ` output=hans aligned=${aligned} google=${added} isolated=${excluded.length} saved=${Number(savedNew)}` : "") +
+        (simplified ? ` output=hans aligned=${aligned} google=${added - backupAdded} microsoft=${backupAdded} ms_post=${counts.backup} isolated=${excluded.length} saved=${Number(savedNew)}` : "") +
         (simplified && failures.size ? ` failures=${[...failures].join(",")}` : ""));
       if (result === "source") return finishIntent(intent, sourceResponse(source));
       const tag = `${result}; long=${Number(longTrack)}; cues=${ready}/${paragraphs.length}`;
@@ -1130,9 +1262,9 @@
     }
     if (simplified && active()) {
       const remaining = items.filter(item => !translations.has(item.text));
-      const pending = remaining.length <= INDIVIDUAL_LIMIT ? remaining : excluded;
-      if (pending.length) {
-        await eachConcurrent(pending.slice(0, INDIVIDUAL_LIMIT), LONG_GET_WORKERS, active, async item => {
+      const individual = remaining.length <= INDIVIDUAL_LIMIT ? remaining : excluded;
+      if (individual.length) {
+        await eachConcurrent(individual.slice(0, INDIVIDUAL_LIMIT), LONG_GET_WORKERS, active, async item => {
           if (translations.has(item.text)) return;
           let query;
           try {
@@ -1160,6 +1292,7 @@
         });
       }
     }
+    await startBackup();
     finish(false);
   }
 

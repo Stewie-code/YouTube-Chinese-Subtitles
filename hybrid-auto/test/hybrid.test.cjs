@@ -13,8 +13,8 @@ const noHTTP = () => { throw new Error('No network requests were expected'); };
 // Isolate each script invocation, including timers, but share the simulated on-device store.
 function nativeFixture(store = new Map()) {
   let clock = 1_000_000;
-  async function run(url, handler = noHTTP, headers = {}) {
-    const calls = [], logs = [], completed = [], errors = [];
+  async function run(url, handler = noHTTP, headers = {}, microsoft = () => ({ statusCode: 503, body: '' })) {
+    const calls = [], backup = [], logs = [], completed = [], errors = [];
     const tasks = new Map();
     let now = 0, id = 0, finishedAt = -1;
     function schedule(callback, delay = 0) {
@@ -24,12 +24,13 @@ function nativeFixture(store = new Map()) {
     function send(method) {
       return (options, callback) => {
         const call = { ...options, method, at: now };
-        calls.push(call);
+        const second = /microsoft/.test(new URL(options.url).hostname);
+        (second ? backup : calls).push(call);
         try {
           assert.equal(call.policy, 'DIRECT');
           assert.doesNotMatch(JSON.stringify(call), /fixture-only|test=fixture/);
           assert.ok(calls.length <= 40, 'Unexpected request loop');
-          const result = handler(call);
+          const result = (second ? microsoft : handler)(call);
           if (result) schedule(() => callback(null, result, result.body), result.delay);
         } catch (error) {
           errors.push(error);
@@ -60,7 +61,7 @@ function nativeFixture(store = new Map()) {
     assert.equal(completed.length, 1, 'A delayed callback must never send a second response');
     assert.doesNotMatch(logs.join('\n'), forbidden);
     assert.doesNotMatch(JSON.stringify([...store]), /NativeTest\d|fixture-only|test=fixture|a%2Fb\+z|newSignature/);
-    return { output: completed[0], calls, logs, finishedAt };
+    return { output: completed[0], calls, backup, logs, finishedAt };
   }
   run.advance = ms => { clock += ms; };
   run.redirect = async (url = target) => {
@@ -97,7 +98,7 @@ const official = (count = 1716) => srv3(count, n => paragraph(n, native(n)));
 const ok = (body, delay = 0) => ({ statusCode: 200, body, delay });
 const limited = seconds => ({ statusCode: 429, headers: { 'Retry-After': String(seconds) }, body: '' });
 
-function google(call, translate = translated, delay = 1500, language = 'zh-TW') {
+function google(call, translate = translated, delay = 1500, language = 'zh-CN') {
   const url = new URL(call.url);
   assert.equal(url.hostname, 'translate.googleapis.com');
   assert.equal(url.searchParams.get('sl'), 'en');
@@ -141,6 +142,16 @@ function assertComplete(result, fromOfficial, total = 1716) {
     const expected = (fromOfficial(n) ? '官方字幕第 ' : '补译字幕第 ') + n + ' 条';
     assert.equal(inner.replace(/<[^>]+>/g, ''), expected, 'Dialogue at ' + n);
   }
+}
+
+// Every source line keeps its time; lines without a translation show English.
+function assertPartial(result, ready, total, chinese = ready) {
+  assert.match(tag(result), new RegExp('^partial;.*cues=' + ready + '/' + total + '(?:;|$)'));
+  const rows = [...result.output.response.body.matchAll(/<p\b([^>]*?)>([\s\S]*?)<\/p>/g)];
+  assert.equal(rows.length, total);
+  rows.forEach((row, i) => assert.equal(Number(/\bt="(\d+)"/.exec(row[1])?.[1]), start(i + 1)));
+  assert.equal(rows.filter(row => /(?:官方|补译)字幕第/.test(row[2])).length, chinese);
+  assert.equal(rows.filter(row => /cue \d+/.test(row[2])).length, total - chinese);
 }
 
 test('complete official track preserves every start, including the middle and end, without Google', async () => {
@@ -221,16 +232,15 @@ test('YouTube and Google cooldowns are independent and incomplete progress survi
   const run = nativeFixture();
   const marker = await run.redirect();
   const result = await run(marker, serve({ candidate: limited(120), fallback: () => limited(240) }));
-  assert.match(tag(result), /^preparing;.*cues=0\/1716/);
-  assert.match(result.output.response.body, /简体字幕准备中/);
-  assert.doesNotMatch(result.output.response.body, /English cue/);
-  assert.ok(result.calls.length >= 3 && result.calls.length <= 6);
+  assertPartial(result, 0, 1716);
+  assert.match(result.output.response.body, /已译 0\/1716，翻译限流/);
+  assert.ok(result.calls.length >= 3 && result.calls.length <= 10);
   run.advance(result.finishedAt + 966);
   assert.deepEqual((await run(marker)).output, result.output);
   run.advance(60_000);
   const paused = await run(await run.redirect(), serve({ candidate: ok(official()) }));
   assert.deepEqual(paused.calls.map(call => call.url), [clean]);
-  assert.match(tag(paused), /^preparing;/);
+  assertPartial(paused, 0, 1716);
   run.advance(62_000);
   const recovered = await run(await run.redirect(), serve({ candidate: ok(official()) }));
   assertComplete(recovered, () => true);
@@ -316,20 +326,14 @@ test('an unchanged English sentence in a Google batch does not count as Chinese 
   const run = nativeFixture();
   const marker = await run.redirect();
   const track = srv3(674);
-  const started = await run(marker, serve({
+  const first = await run(marker, serve({
     track, candidate: ok(''),
     fallback: call => google(call, n => n === 412 ? english(n) : translated(n), 200)
   }));
-  assert.equal(started.output.response.status, 302);
-  assert.match(started.logs.at(-1), /ready=673\/674/);
-  const first = await run(started.output.response.headers.Location, serve({
-    track, fallback: call => google(call, n => { assert.equal(n, 412); return english(n); }, 200)
-  }));
-  assert.ok(first.logs.some(line => line.endsWith('stop=no_progress')));
-  assert.match(tag(first), /^partial;.*cues=673\/674/);
-  assert.doesNotMatch(first.output.response.body, /English cue|准备中/);
-  assert.equal([...first.output.response.body.matchAll(/补译字幕第 /g)].length, 673);
-  assert.ok(!first.output.response.body.includes('<p t="' + start(412) + '"'));
+  assert.ok(first.logs.some(line => line.endsWith('stop=playable')));
+  assertPartial(first, 673, 674);
+  assert.match(first.output.response.body, new RegExp('<p t="' + start(412) + '"[^>]*><s ac="0">' + english(412)));
+  assert.doesNotMatch(first.output.response.body, /已译/);
   assert.deepEqual((await run(marker)).output, first.output);
   run.advance(35_000);
 
@@ -379,17 +383,14 @@ test('repeated dialogue retains distinct official translations by timestamp even
 
 test('a slow track automatically continues via a fresh marker and replays the completed body on both markers', async () => {
   const run = nativeFixture();
-  const failed = [];
+  const done = new Set();
   let batches = 0;
   const marker = await run.redirect();
   const first = await run(marker, serve({
     candidate: limited(120),
-    fallback: call => {
-      if (++batches !== 8) return google(call, translated, 2400);
-      google(call, n => { failed.push(n); return ''; });
-      return undefined;
-    }
+    fallback: call => ++batches < 8 ? google(call, n => { done.add(n); return translated(n); }, 2400) : undefined
   }));
+  const failed = Array.from({ length: 1716 }, (_, i) => i + 1).filter(n => !done.has(n));
   assert.ok(failed.length > 3);
   assert.equal(first.output.response.status, 302);
   const next = first.output.response.headers.Location;
@@ -415,7 +416,7 @@ test('one long request can use live, cached and freshly translated cues at diffe
   const first = await run(await run.redirect(), serve({
     candidate: ok(official(200)), fallback: () => limited(30)
   }));
-  assert.match(tag(first), /preparing;.*200\/1716/);
+  assertPartial(first, 200, 1716);
   run.advance(31_000);
   const missing = [];
   const result = await run(await run.redirect(), serve({
@@ -492,7 +493,7 @@ test('unresolved suffix at the round cap yields truthful progress and no further
       assert.equal(result.output.response.status, 302);
       marker = result.output.response.headers.Location;
     } else {
-      assert.match(tag(result), /preparing;.*80\/100/);
+      assertPartial(result, 80, 100);
       assert.ok(result.logs.some(line => line.includes('stop=round_limit')));
       assert.deepEqual((await run(first)).output, result.output);
     }
@@ -502,7 +503,7 @@ test('unresolved suffix at the round cap yields truthful progress and no further
 test('no growth or disabled storage cannot create a chain', async () => {
   const noGrowth = nativeFixture();
   const empty = await noGrowth(await noGrowth.redirect(), progress(0));
-  assert.match(tag(empty), /preparing;.*0\/100/);
+  assertPartial(empty, 0, 100);
   assert.ok(empty.logs.some(line => line.endsWith('stop=no_progress')));
   class DroppingStore extends Map {
     set(key, value) {
@@ -512,21 +513,25 @@ test('no growth or disabled storage cannot create a chain', async () => {
   }
   const lost = nativeFixture(new DroppingStore());
   const first = await lost(await lost.redirect(), progress(70));
-  assert.match(tag(first), /preparing;.*70\/100/);
+  assertPartial(first, 70, 100);
   assert.ok(first.logs.some(line => line.endsWith('stop=cache_unconfirmed')));
 });
 
 test('changed, truncated and failed source responses cannot cause false full coverage', async () => {
-  for (const candidate of [ok(srv3(60)), ok(srv3(100).replace('English cue 18','Changed cue 18')), limited(120)]) {
+  const cases = [[ok(srv3(60)), 'changed', 60, 60], [ok(srv3(100).replace('English cue 18', 'Changed cue 18')), 'changed', 59, 100], [limited(120), 'unavailable']];
+  for (const [candidate, reason, ready, total] of cases) {
     const run = nativeFixture();
     const first = await run(await run.redirect(), progress(60));
-    const stop = await run(first.output.response.headers.Location, call => {
-      assert.equal(call.url, clean);
-      return candidate;
-    });
-    assert.match(tag(stop), /^preparing/);
-    assert.match(stop.output.response.body, /60\/100/);
-    assert.ok(stop.logs.some(s => /stop=source_(changed|unavailable)/.test(s)));
+    const stop = await run(first.output.response.headers.Location, call =>
+      call.url === clean ? candidate : limited(60));
+    assert.ok(stop.logs.some(s => s.includes('stop=source_' + reason)));
+    if (reason === 'unavailable') {
+      assert.match(tag(stop), /^preparing/);
+      assert.match(stop.output.response.body, /60\/100/);
+    } else {
+      assertPartial(stop, ready, total);
+      assert.match(stop.output.response.body, new RegExp('已译 ' + ready + '/100'));
+    }
   }
 });
 
@@ -539,13 +544,12 @@ test('a later cooldown, expired budget or lost cache stops automatic work', asyn
     if (reason === 'time_limit') run.advance(40_000);
     if (reason === 'cache_changed') for (const key of store.keys()) if (key.startsWith('yt-sr-auto-cache-')) store.delete(key);
     const stopped = await run(next, call => {
-      assert.equal(reason, 'cache_changed');
-      assert.equal(call.url, clean);
-      return ok(srv3(100));
+      if (call.url === clean) return ok(srv3(100));
+      assert.notEqual(reason, 'paused');
+      return google(call, n => reason === 'cache_changed' && n <= 40 ? translated(n) : english(n), 150);
     });
-    assert.match(tag(stopped), /^preparing/);
-    assert.ok(stopped.logs.some(line => line.includes('stop=' + reason)));
-    assert.match(stopped.output.response.body, /55\/100/);
+    assert.ok(stopped.logs.some(line => line.includes('stop=' + (reason === 'time_limit' ? 'no_progress' : reason))));
+    assertPartial(stopped, reason === 'cache_changed' ? 40 : 55, 100);
     assert.deepEqual((await run(next)).output, stopped.output);
   }
 });
@@ -563,4 +567,103 @@ test('parallel continuation with new and old markers never fans out translation 
     assert.match(result.output.response.body, /准备中/);
   }
   assert.deepEqual((await run(marker)).output, finished.output);
+});
+
+test('short names that Google leaves unchanged count as translated', async () => {
+  const run = nativeFixture();
+  const track = srv3(300, n => paragraph(n, n <= 6 ? 'GPT-' + n : english(n)));
+  const result = await run(await run.redirect(), serve({
+    track, candidate: ok(''),
+    fallback: call => {
+      const lines = new URLSearchParams(call.body).get('q').split('\n').map(line => {
+        const [, mark, text] = /^(〔\d+〕)?(.*)$/.exec(line);
+        return [(mark || '') + (/^GPT/.test(text) ? text : translated(Number(/\d+/.exec(text)[0]))) + '\n'];
+      });
+      return ok(JSON.stringify([lines]), 500);
+    }
+  }));
+  assert.match(tag(result), /^translated;.*cues=300\/300/);
+  assert.match(result.output.response.body, /GPT-6</);
+  assert.ok(result.finishedAt < 3000);
+});
+
+function microsoft(onLine = () => {}, delay = 600) {
+  return call => {
+    assert.equal(call.method, 'post');
+    assert.match(call.url, /&from=en&to=zh-Hans$/);
+    assert.doesNotMatch(JSON.stringify(call), /NativeTest\d|a%2Fb\+z|__sryt/);
+    return ok(JSON.stringify(JSON.parse(call.body).map(Text => {
+      const n = Number(/\d+/.exec(Text)[0]);
+      onLine(n);
+      return { translations: [{ text: '补译字幕第 ' + n + ' 条' }] };
+    })), delay);
+  };
+}
+
+test('a Google limit, a silent Google and an existing pause all finish through Microsoft', async () => {
+  for (const [name, fallback] of [['limited', () => limited(240)], ['silent', () => undefined]]) {
+    const run = nativeFixture();
+    let posts = 0;
+    const result = await run(await run.redirect(), serve({ candidate: ok(''), fallback }), {}, microsoft(() => posts++));
+    assertComplete(result, () => false);
+    assert.ok(result.finishedAt < 8400, name + ' ' + result.finishedAt);
+    assert.equal(posts, 1716);
+    if (name === 'silent') continue;
+    const url = clean.replace('NativeTest1', 'NativeTest2');
+    const next = await run(await run.redirect(url + '&tlang=zh-Hant'), serve({ source: url, url: url + '&tlang=zh-Hant', candidate: ok('') }), {}, microsoft());
+    assertComplete(next, () => false);
+    assert.equal(next.calls.length, 2, 'Google stays paused');
+  }
+});
+
+test('a limit halfway sends only the missing lines to Microsoft', async () => {
+  const run = nativeFixture();
+  const fromGoogle = new Set(), fromMicrosoft = [];
+  let batches = 0;
+  const result = await run(await run.redirect(), serve({
+    candidate: ok(''),
+    fallback: call => ++batches === 5 ? limited(60) : google(call, n => { fromGoogle.add(n); return translated(n); }, batches < 5 ? 400 : 5000)
+  }), {}, microsoft(n => fromMicrosoft.push(n)));
+  assertComplete(result, () => false);
+  assert.ok(fromMicrosoft.length > 0 && fromMicrosoft.length < 1716);
+});
+
+test('a refused or malformed Microsoft reply never contaminates the track', async () => {
+  for (const reply of [limited(30), ok('<html>'), ok('[]')]) {
+    const run = nativeFixture();
+    const result = await run(await run.redirect(), serve({ track: srv3(50), candidate: ok(''), fallback: () => limited(60) }), {},
+      () => reply);
+    assertPartial(result, 0, 50);
+    assert.ok(result.backup.length <= 2);
+  }
+});
+
+test('one transient source failure is retried, a rate limit is not', async () => {
+  const run = nativeFixture();
+  let tries = 0;
+  const result = await run(await run.redirect(), call => call.url === target ? ok(official()) :
+    ++tries === 1 ? { statusCode: 503, body: '' } : ok(original));
+  assertComplete(result, () => true);
+  assert.equal(tries, 2);
+});
+
+test('a batch that Google echoes in English is split instead of getting stuck', async () => {
+  // Reproduces the iPad log: 509 cues, 263 of them returned unchanged each time.
+  const run = nativeFixture();
+  const echo = call => google(call, translated, 300);
+  const result = await run(await run.redirect(), serve({
+    track: srv3(509), candidate: limited(60),
+    fallback: call => new URLSearchParams(call.body).get('q').split('\n').length > 90
+      ? google(call, n => n > 246 ? english(n) : translated(n), 300) : echo(call)
+  }));
+  assertComplete(result, () => false, 509);
+  assert.ok(result.finishedAt < 5000);
+
+  const stuck = nativeFixture();
+  const rescued = await stuck(await stuck.redirect(), serve({
+    track: srv3(509), candidate: limited(60),
+    fallback: call => google(call, n => n > 246 ? english(n) : translated(n), 300)
+  }), {}, microsoft());
+  assertComplete(rescued, () => false, 509);
+  assert.ok(rescued.finishedAt < 5000);
 });
