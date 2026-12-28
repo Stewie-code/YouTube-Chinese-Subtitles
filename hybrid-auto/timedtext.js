@@ -1,4 +1,4 @@
-/* Shadowrocket 2.1.0-test. Bounded automatic continuation for srv3 captions. */
+/* Shadowrocket 2.1.1-test. Bounded automatic continuation for srv3 captions. */
 (function () {
   "use strict";
 
@@ -7,7 +7,7 @@
   const INTENT_TTL = 120_000;
   const RELOAD_TTL = 60_000;
   const MAX_ROUNDS = 4;
-  const CHAIN_TTL = 24_000;
+  const CHAIN_TTL = 14_000;
   const CHAIN_POST_LIMIT = 48;
   const CHAIN_GET_LIMIT = 16;
   const REPLAY_TTL = 30_000;
@@ -25,8 +25,9 @@
   const LONG_GET_LIMIT = 8;
   const LONG_GET_WORKERS = 2;
   const LONG_WORKERS = 4;
-  // A single run must answer before the module's 12 s script timeout.
-  const RUN_LIMIT = 10_800;
+  // The iPad player abandons a caption request after about 9 s.
+  const RUN_LIMIT = 7_800;
+  const POLL_MS = 250;
   const RUN_STARTED = Date.now();
   const MICROSOFT = "https://edge.microsoft.com/translate/translatetext?isEnterpriseClient=false";
   const MICROSOFT_PAUSE_KEY = "yt-sr-auto-ms-pause-1";
@@ -52,7 +53,7 @@
   }
 
   function log(text) {
-    console.log("[YT Auto 2.1.0] " + text);
+    console.log("[YT Auto 2.1.1] " + text);
   }
 
   function fingerprint(value) {
@@ -276,7 +277,14 @@
 
   async function onRequest(request) {
     if (request.token !== undefined) {
-      const saved = readIntent(request.token, request.clean);
+      let saved = readIntent(request.token, request.clean);
+      // The player retried while the first request is still working. Wait for
+      // that result: a progress placeholder would become the final captions.
+      while (saved && request.target === undefined && simplifiedTarget(saved.state.target) &&
+          ["working", "replaying"].includes(saved.state.phase) && Date.now() - RUN_STARTED < RUN_LIMIT) {
+        await new Promise(resolve => setTimeout(resolve, POLL_MS));
+        saved = readIntent(request.token, request.clean);
+      }
       if (!saved || request.target !== undefined) return rejectReplay();
       if (saved.state.phase !== "redirect") return replayIntent(request, saved);
       const simplified = simplifiedTarget(saved.state.target);
@@ -531,7 +539,8 @@
 
   function usableChinese(source, text) {
     if (typeof text !== "string" || !text.trim()) return false;
-    if (/[\u3400-\u9fff\uf900-\ufaff]/.test(text)) return true;
+    // "还有 ich glaube das ist ...": a sentence that was only partly translated.
+    if (/[\u3400-\u9fff\uf900-\ufaff]/.test(text)) return !/(?:^|[^\p{L}])\p{Ll}[\p{L}'’]*(?:\s+\p{Ll}[\p{L}'’]*){3}/u.test(text);
     // Numbers, punctuation and short names ("GPT-5", "iPhone 17 Pro") can
     // legitimately be identical in both languages.
     const plain = value => value.toLowerCase().replace(/[\s\p{P}]+/gu, "");
@@ -641,7 +650,7 @@
     const video = /^[a-z0-9_-]{11}$/i.test(request.video || "") ? request.video : intent.sourceKey;
     const track = fingerprint([video, intent.source, intent.target].join("\n"));
     const slot = parseInt(track.slice(-1), 36) % 4;
-    return { track, key: "yt-sr-auto-cache-201-" + slot, slot, isolated: simplifiedTarget(intent.target) };
+    return { track, key: "yt-sr-auto-cache-211-" + slot, slot, isolated: simplifiedTarget(intent.target) };
   }
 
   function cacheTracks(cache) {
@@ -832,7 +841,7 @@
 
   // Microsoft takes and returns JSON arrays, so alignment needs no markers.
   // Work backwards: Google fills the track from the start at the same time.
-  async function runBackup({ pending, active, deadline, language, accept, counts }) {
+  async function runBackup({ pending, active, deadline, accept, counts }) {
     const time = () => Math.min(4_000, deadline - Date.now());
     if (!active() || time() < 500 || readStore(MICROSOFT_PAUSE_KEY)?.until > Date.now()) return;
     const batches = [];
@@ -855,7 +864,7 @@
       if (!items.length) return;
       counts.backup++;
       const result = await backupRequest("post", {
-        url: MICROSOFT + (language.source === "auto" ? "" : "&from=" + encodeURIComponent(language.source)) + "&to=" + language.target,
+        url: MICROSOFT + "&to=zh-Hans",
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify(items.map(item => item.sent))
       }, time());
@@ -1080,7 +1089,9 @@
     const excluded = [];
     const batches = simplified && items.length <= SINGLE_CUE_LIMIT ? [] : batchBySize(items, postSize, LONG_POST_LIMIT, excluded);
     if (longTrack && cached && (!simplified || batches.length > 1)) useAllWorkers(batches);
-    const url = GOOGLE + "&sl=" + encodeURIComponent(translationLanguage(state.source)) + "&tl=" + encodeURIComponent(simplified ? "zh-CN" : translationLanguage(state.target));
+    // A track's lang label can be wrong: a German line sent as English comes
+    // back untranslated. Let both services detect the language themselves.
+    const url = GOOGLE + "&sl=" + (simplified ? "auto" : encodeURIComponent(translationLanguage(state.source))) + "&tl=" + encodeURIComponent(simplified ? "zh-CN" : translationLanguage(state.target));
     const failures = new Set();
     const counts = {
       post: 0, get: 0, splits: 0, retries: 0, backup: 0,
@@ -1143,8 +1154,7 @@
     function startBackup() {
       if (!simplified || !pending().length) return backup;
       if (!backup) backup = runBackup({
-        pending, active: open, deadline, accept: acceptBackup, counts,
-        language: { source: translationLanguage(state.source) === "zh-TW" ? "zh-Hant" : state.source, target: "zh-Hans" }
+        pending, active: open, deadline, accept: acceptBackup, counts
       }).catch(() => {});
       return backup;
     }

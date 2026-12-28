@@ -40,7 +40,7 @@ The module reads `srv3` captions from YouTube’s `/api/timedtext` endpoint. It 
 
 ## Data and cache
 
-- **Network:** Caption tracks come from YouTube. When translation is needed, the module sends the source text and language information to Google Translate; the 2.1.0 test build may also send them to Microsoft Translator. Neither request includes YouTube video signatures, account authorization data, or cookies.
+- **Network:** Caption tracks come from YouTube. When translation is needed, the module sends the source text and language information to Google Translate; the 2.1.1 test build may also send them to Microsoft Translator. Neither request includes YouTube video signatures, account authorization data, or cookies.
 - **Local storage:** Shadowrocket caches translations on the device. Entries can be reused for up to seven days after saving, unless replaced earlier when space runs low.
 - **Reporting a problem:** Include the module version, video length, and timestamp of the problem. If you share logs, share only the relevant module status lines, not full request URLs or account information.
 
@@ -100,7 +100,7 @@ The project’s original code is available under the [MIT License](LICENSE). The
 
 ### 数据与缓存
 
-- **网络请求** · 字幕来自 YouTube。需要补译时，模块把待译文字和语言信息发给 Google 翻译。2.1.0 测试版还可能发给微软翻译。补译请求中不附带 YouTube 视频签名、账号授权信息或 Cookie。
+- **网络请求** · 字幕来自 YouTube。需要补译时，模块把待译文字和语言信息发给 Google 翻译。2.1.1 测试版还可能发给微软翻译。补译请求中不附带 YouTube 视频签名、账号授权信息或 Cookie。
 - **本机存储** · Shadowrocket 在设备上缓存译文，最近保存后 7 天内可复用。缓存有容量上限，空间不足时旧内容可能提前被替换。
 - **问题反馈** · 请附上视频时长、所选字幕语言和出现问题的时间点。如需提供日志，只分享模块输出的状态与计数，避免公开完整请求地址和账号信息。
 

@@ -101,7 +101,7 @@ const limited = seconds => ({ statusCode: 429, headers: { 'Retry-After': String(
 function google(call, translate = translated, delay = 1500, language = 'zh-CN') {
   const url = new URL(call.url);
   assert.equal(url.hostname, 'translate.googleapis.com');
-  assert.equal(url.searchParams.get('sl'), 'en');
+  assert.equal(url.searchParams.get('sl'), language === 'zh-CN' ? 'auto' : 'en');
   assert.equal(url.searchParams.get('tl'), language);
   assert.doesNotMatch(JSON.stringify(call), /NativeTest\d|a%2Fb\+z|newSignature|__sryt/);
   const params = call.method === 'post' ? new URLSearchParams(call.body) : url.searchParams;
@@ -281,7 +281,7 @@ test('overlapping delivery of one marker starts only one pair of YouTube request
   ]);
   assertComplete(first, () => true);
   assert.deepEqual(second.calls, []);
-  assert.match(second.output.response.body, /简体字幕准备中/);
+  assert.deepEqual(second.output, first.output);
 });
 
 test('one timed-out POST at each of eight positions can be recovered within the same 7 s budget', async () => {
@@ -564,7 +564,8 @@ test('parallel continuation with new and old markers never fans out translation 
   assert.equal(finished.calls.filter(c => c.url === clean).length, 1);
   for (const result of duplicates) {
     assert.equal(result.calls.length, 0);
-    assert.match(result.output.response.body, /准备中/);
+    if (result.output.response.status === 302) assert.equal(result.output.response.headers.Location, next);
+    else assert.deepEqual(result.output, finished.output);
   }
   assert.deepEqual((await run(marker)).output, finished.output);
 });
@@ -590,7 +591,7 @@ test('short names that Google leaves unchanged count as translated', async () =>
 function microsoft(onLine = () => {}, delay = 600) {
   return call => {
     assert.equal(call.method, 'post');
-    assert.match(call.url, /&from=en&to=zh-Hans$/);
+    assert.match(call.url, /false&to=zh-Hans$/);
     assert.doesNotMatch(JSON.stringify(call), /NativeTest\d|a%2Fb\+z|__sryt/);
     return ok(JSON.stringify(JSON.parse(call.body).map(Text => {
       const n = Number(/\d+/.exec(Text)[0]);
@@ -666,4 +667,27 @@ test('a batch that Google echoes in English is split instead of getting stuck', 
   }), {}, microsoft());
   assertComplete(rescued, () => false, 509);
   assert.ok(rescued.finishedAt < 5000);
+});
+
+test('a retry that arrives while the first request works receives its captions', async () => {
+  const store = new Map(), run = nativeFixture(store);
+  const marker = await run.redirect();
+  const first = await run(marker, serve({ track: srv3(20), candidate: ok(official(20)) }));
+  const [key, finished] = [...store].find(([, value]) => value.includes('"phase":"finished"'));
+  store.set(key, JSON.stringify({ ...JSON.parse(finished), phase: 'working' }));
+  let reads = 0;
+  const get = store.get.bind(store);
+  store.get = name => { if (name === key && ++reads === 6) store.set(key, finished); return get(name); };
+  const retry = await run(marker);
+  assert.deepEqual(retry.output, first.output);
+  assert.equal(retry.calls.length, 0);
+});
+
+test('a partly translated sentence is not accepted, and no run outlives the player', async () => {
+  const run = nativeFixture();
+  const result = await run(await run.redirect(), serve({
+    track: srv3(50), candidate: limited(60), sourceDelay: 2900, fallback: () => undefined
+  }), {}, call => ok(JSON.stringify(JSON.parse(call.body).map(Text => ({ translations: [{ text: '还有 ich glaube das ist ein cue ' + Text.match(/\d+/)[0] }] })))));
+  assertPartial(result, 0, 50);
+  assert.ok(result.finishedAt <= 7800);
 });
