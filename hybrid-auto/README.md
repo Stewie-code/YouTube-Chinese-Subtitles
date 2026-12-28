@@ -1,4 +1,6 @@
-# YouTube 简体字幕 · v2.1.1 测试版
+# YouTube 简体字幕 · v2.1.1
+
+安装文件见 [Releases](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v2.1.1)。模块名称沿用了测试时的「测试版」字样。
 
 在 YouTube 选一次 **自动翻译 → 繁體中文**，显示简体单语字幕。这一版的重点是不再卡在「简体字幕准备中」。
 
@@ -42,7 +44,7 @@
 
 ## 验证范围
 
-37 项离线测试通过。另用英德混合的合成字幕连接真实的 Google 与微软接口，在 Google 限流时译完 509 条和 1,716 条字幕。v2.1.1 尚未在 iPad 上实播，也未重跑需要 macOS 的 JavaScriptCore 测试。
+37 项离线测试通过。另用英德混合的合成字幕连接真实的 Google 与微软接口，在 Google 限流时译完 509 条和 1,716 条字幕。iPad 实播日志显示一支影片的 509 条字幕在约 6.9 秒内全部译完。其他影片和更长的影片尚未在设备上验证，也未重跑需要 macOS 的 JavaScriptCore 测试。
 
 ```sh
 node scripts/build-simplified.cjs hybrid-auto/timedtext.js hybrid-auto/timedtext-hans.js

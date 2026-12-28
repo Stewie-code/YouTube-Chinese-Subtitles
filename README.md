@@ -9,7 +9,7 @@ A Shadowrocket module that displays Simplified Chinese subtitles in YouTube’s 
 Some videos play English captions normally but show a loading error when you switch to Chinese. If the source caption track is readable, the module keeps its timing, uses YouTube’s translated captions where available, and attempts to fill gaps.
 
 - **Traditional Chinese translation is available:** converts it to Simplified Chinese on the device and keeps the original timing.
-- **YouTube’s translation is incomplete:** keeps segments that can be matched, checks the local cache for missing segments, and sends the remaining source text to Google Translate.
+- **YouTube’s translation is incomplete:** keeps segments that can be matched, checks the local cache for missing segments, and sends the remaining source text to Google Translate and Microsoft Translator.
 - **The Chinese translation request fails:** can translate the English caption track directly. This works with creator-uploaded or auto-generated captions.
 
 The video must have a readable caption track. The module does not generate captions from audio alone.
@@ -28,11 +28,11 @@ The progress message shows **translated segments / total source segments**. For 
 | What you see | What the module does |
 | --- | --- |
 | Complete subtitles | Returns the full track to YouTube, including when you seek. |
-| A few missing segments | If both source segment and split-sentence coverage are at least 99% and no more than three short segments are missing, returns the available translation and leaves the remaining gaps blank. |
-| A larger gap | Caches this round’s translation and displays a progress message near the start. A new caption request can resume from the cache. |
+| A few missing segments | Returns the available translation right away. Missing segments show the source text. |
+| A larger gap | Saves this round and may ask the player to continue automatically. If time runs out, shows the available translation, source text for the rest, and a progress note on the first line. |
 | Translation service rate limit | Pauses requests to that service until the limit lifts. |
 
-If progress stalls, turn captions off and back on, then check that Chinese (Traditional) is still selected. If the player keeps showing the same track, reopen the video. Seeking alone may not trigger a new caption request. The [automatic continuation test build](hybrid-auto/README.md) attempts to resume without a manual refresh, depending on whether the player follows redirects.
+If progress stalls, turn captions off and back on, then check that Chinese (Traditional) is still selected. If the player keeps showing the same track, reopen the video. Seeking alone may not trigger a new caption request. See the [v2.1.1 notes](hybrid-auto/README.md) for log fields and limits.
 
 ## Caption alignment
 
@@ -40,7 +40,7 @@ The module reads `srv3` captions from YouTube’s `/api/timedtext` endpoint. It 
 
 ## Data and cache
 
-- **Network:** Caption tracks come from YouTube. When translation is needed, the module sends the source text and language information to Google Translate; the 2.1.1 test build may also send them to Microsoft Translator. Neither request includes YouTube video signatures, account authorization data, or cookies.
+- **Network:** Caption tracks come from YouTube. When translation is needed, the module sends the source text and language information to Google Translate and may also send them to Microsoft Translator. Neither request includes YouTube video signatures, account authorization data, or cookies.
 - **Local storage:** Shadowrocket caches translations on the device. Entries can be reused for up to seven days after saving, unless replaced earlier when space runs low.
 - **Reporting a problem:** Include the module version, video length, and timestamp of the problem. If you share logs, share only the relevant module status lines, not full request URLs or account information.
 
@@ -63,7 +63,7 @@ The project’s original code is available under the [MIT License](LICENSE). The
 有些视频的英文 CC 可以正常播放，切到中文字幕却提示「载入字幕时发生错误」。只要还能取得原字幕，模块就能沿用它的时间轴，优先采用 YouTube 已经翻译好的片段，再尝试补齐缺失的部分。
 
 - **已有繁体译文时**，模块在设备上将它转换为简体，按原来的时间显示。
-- **官方译文不完整时**，模块保留能对齐的部分，从本机缓存查找其余片段，再把仍然缺少的原文交给 Google 翻译。
+- **官方译文不完整时**，模块保留能对齐的部分，从本机缓存查找其余片段，再把仍然缺少的原文交给 Google 翻译和微软翻译。
 - **中文翻译请求失败时**，模块可以直接从英文字幕生成简体中文。原字幕可以由作者上传，也可以由 YouTube 自动生成。
 
 模块需要视频本身提供可读取的字幕轨。只有音频、没有字幕轨的视频，目前无法通过这个模块生成字幕。
@@ -77,18 +77,18 @@ The project’s original code is available under the [MIT License](LICENSE). The
 
 ### 长视频和字幕进度
 
-「简体字幕准备中」后面的数字表示**已准备好的字幕段数 / 原字幕总段数**。例如 `673/674` 表示有一段还没准备好，这一段可能出现在视频的任意位置。
+「已译」或「简体字幕准备中」后面的数字表示**已准备好的字幕段数 / 原字幕总段数**。例如 `673/674` 表示有一段还没准备好，这一段可能出现在视频的任意位置。
 
 | 播放时看到的情况 | 模块如何处理 |
 | --- | --- |
 | 全片字幕已齐 | 一次交给 YouTube 播放。拖动进度条时，播放器按时间轴定位字幕。 |
-| 只差少量字幕 | 当原字幕段和拆分后的短句覆盖率都达到 99%，且最多缺 3 条短句时，先显示已有译文。缺句处暂时留空。 |
-| 仍有较大缺口 | 保存本轮译文，在片头显示准备进度。下次收到新的字幕请求时，从缓存继续补译。 |
+| 只差少量字幕 | 立即显示已有译文，缺句处显示原文。 |
+| 仍有较大缺口 | 保存本轮译文，并尝试让播放器自动续译。时间用完时，显示已有译文，其余显示原文，并在第一句上方注明进度。 |
 | 翻译服务限流 | 暂停对应服务的请求，等限制解除后再尝试补译。 |
 
 如果进度停住，可以先关闭再打开 **CC**，再确认字幕仍选中「繁體中文」。若播放器仍显示同一份进度，重新打开视频并选择字幕。拖动进度条通常只会改变播放位置，未必会发起新的字幕请求。
 
-[自动续译测试版](hybrid-auto/README.md)会尝试让播放器连续请求字幕，减少手动刷新次数。是否能继续下一轮取决于播放器是否跟随重定向。
+日志字段和已知限制见 [v2.1.1 说明](hybrid-auto/README.md)。
 
 ### 字幕如何对齐
 
@@ -100,7 +100,7 @@ The project’s original code is available under the [MIT License](LICENSE). The
 
 ### 数据与缓存
 
-- **网络请求** · 字幕来自 YouTube。需要补译时，模块把待译文字和语言信息发给 Google 翻译。2.1.1 测试版还可能发给微软翻译。补译请求中不附带 YouTube 视频签名、账号授权信息或 Cookie。
+- **网络请求** · 字幕来自 YouTube。需要补译时，模块把待译文字和语言信息发给 Google 翻译，也可能发给微软翻译。补译请求中不附带 YouTube 视频签名、账号授权信息或 Cookie。
 - **本机存储** · Shadowrocket 在设备上缓存译文，最近保存后 7 天内可复用。缓存有容量上限，空间不足时旧内容可能提前被替换。
 - **问题反馈** · 请附上视频时长、所选字幕语言和出现问题的时间点。如需提供日志，只分享模块输出的状态与计数，避免公开完整请求地址和账号信息。
 
