@@ -1,6 +1,6 @@
 # YouTube 简体字幕 · v2.1.1
 
-安装文件见 [Releases](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases/tag/v2.1.1)。模块名称沿用了测试时的「测试版」字样。
+[复制 Shadowrocket 模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule)。模块名称沿用了测试时的「测试版」字样。
 
 在 YouTube 选一次 **自动翻译 → 繁體中文**，显示简体单语字幕。这一版的重点是不再卡在「简体字幕准备中」。
 
