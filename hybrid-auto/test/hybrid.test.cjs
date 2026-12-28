@@ -691,3 +691,34 @@ test('a partly translated sentence is not accepted, and no run outlives the play
   assertPartial(result, 0, 50);
   assert.ok(result.finishedAt <= 7800);
 });
+
+test('both services start at once and a lost Microsoft batch is retried', async () => {
+  const run = nativeFixture();
+  let posts = 0;
+  const reply = microsoft();
+  const result = await run(await run.redirect(), serve({ track: srv3(509), candidate: limited(60), fallback: () => limited(60) }), {},
+    call => ++posts === 2 ? { statusCode: 502, body: '' } : reply(call));
+  assertComplete(result, () => false, 509);
+  const google = result.calls.find(call => /googleapis/.test(call.url));
+  assert.equal(result.backup[0].at, google.at);
+  assert.match(result.logs.at(-1), / google_ms=\d+-\d+ microsoft_ms=\d+-\d+ /);
+});
+
+test('one slow Microsoft reply is repeated and the late copy is ignored', async () => {
+  const run = nativeFixture();
+  let posts = 0;
+  const result = await run(await run.redirect(), serve({ track: srv3(509), candidate: limited(60), fallback: () => limited(60) }), {},
+    call => microsoft(() => {}, ++posts === 1 ? 4500 : 500)(call));
+  assertComplete(result, () => false, 509);
+  assert.ok(result.finishedAt < 4500, 'Finished at ' + result.finishedAt);
+  assert.ok(result.backup.length <= 6);
+});
+
+test('the update-in-place module points at a pinned copy of the current script', () => {
+  const root = path.join(__dirname, '../..');
+  const module = fs.readFileSync(path.join(root, 'youtube-chinese-subtitles.sgmodule'), 'utf8');
+  const script = fs.readFileSync(path.join(root, 'hybrid-auto/timedtext-hans.js'), 'utf8');
+  assert.match(module, /script-path=https:\/\/raw\.githubusercontent\.com\/Stewie-code\/YouTube-Chinese-Subtitles\/[0-9a-f]{40}\/hybrid-auto\/timedtext-hans\.js\n/);
+  const version = /^#!version=(\d+\.\d+\.\d+)$/m.exec(module)[1];
+  assert.ok(script.includes('[YT Auto ' + version + ']'), 'Module and script versions differ');
+});

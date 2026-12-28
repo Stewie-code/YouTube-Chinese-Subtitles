@@ -2,7 +2,7 @@
 
 A Shadowrocket module that displays Simplified Chinese subtitles in YouTube’s native player. Select **Auto-translate → Chinese (Traditional)** to use the module, or switch back to the video’s own captions to read the original text.
 
-[简体中文](#简体中文) · [Install v2.1.1](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule) · [Changelog](CHANGELOG.md) · [Older releases](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)
+[简体中文](#简体中文) · [Install](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule) · [Changelog](CHANGELOG.md) · [Older releases](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)
 
 ## When it helps
 
@@ -16,7 +16,7 @@ The video must have a readable caption track. The module does not generate capti
 
 ## Setup in Shadowrocket
 
-1. Copy the [v2.1.1 module link](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule).
+1. Copy the [module link](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule). This address stays the same; update the module in Shadowrocket to get a new version.
 2. In Shadowrocket, open **Config → Modules → +**, paste the link, then download and enable the module. Disable older versions of the module before upgrading.
 3. Make sure HTTPS decryption is enabled in your active configuration and that your device trusts the Shadowrocket certificate. Connect Shadowrocket and open a YouTube video with captions.
 4. In YouTube, select **Settings → Captions → Auto-translate → Chinese (Traditional)**. The menu label stays the same, but the player displays Simplified Chinese.
@@ -32,7 +32,7 @@ The progress message shows **translated segments / total source segments**. For 
 | A larger gap | Saves this round and may ask the player to continue automatically. If time runs out, shows the available translation, source text for the rest, and a progress note on the first line. |
 | Translation service rate limit | Pauses requests to that service until the limit lifts. |
 
-If progress stalls, turn captions off and back on, then check that Chinese (Traditional) is still selected. If the player keeps showing the same track, reopen the video. Seeking alone may not trigger a new caption request. See the [v2.1.1 notes](hybrid-auto/README.md) for log fields and limits.
+If progress stalls, turn captions off and back on, then check that Chinese (Traditional) is still selected. If the player keeps showing the same track, reopen the video. Seeking alone may not trigger a new caption request. See the [module notes](hybrid-auto/README.md) for log fields and limits.
 
 ## Caption alignment
 
@@ -56,7 +56,7 @@ The project’s original code is available under the [MIT License](LICENSE). The
 
 适用于 Shadowrocket 的 YouTube 简体中文字幕模块。在 YouTube 里选择 **自动翻译 → 繁體中文**，就能用原生播放器看简体字幕。想对照原文时，直接切回视频自带的字幕即可。
 
-[安装 v2.1.1](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule) · [更新记录](CHANGELOG.md) · [旧版本](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)
+[安装模块](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule) · [更新记录](CHANGELOG.md) · [旧版本](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)
 
 ### 适用场景
 
@@ -70,7 +70,7 @@ The project’s original code is available under the [MIT License](LICENSE). The
 
 ### 在 Shadowrocket 中使用
 
-1. 复制 [v2.1.1 模块链接](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule)。
+1. 复制[模块链接](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule)。这个地址固定不变，以后在小火箭里更新模块即可换到新版。
 2. 进入 **Shadowrocket → 配置 → 模块 → ＋**，粘贴链接，下载并启用。升级时先停用旧的 YouTube 字幕模块，一次只启用一个版本。
 3. 确认当前配置已开启 **HTTPS 解密**，设备已信任 Shadowrocket 的证书。连接 Shadowrocket 后，打开一支带 CC 的视频。
 4. 在 YouTube 播放器里选 **设置 → 字幕 → 自动翻译 → 繁體中文**。菜单里仍写着「繁體中文」，画面上显示的是简体单语字幕。
@@ -88,7 +88,7 @@ The project’s original code is available under the [MIT License](LICENSE). The
 
 如果进度停住，可以先关闭再打开 **CC**，再确认字幕仍选中「繁體中文」。若播放器仍显示同一份进度，重新打开视频并选择字幕。拖动进度条通常只会改变播放位置，未必会发起新的字幕请求。
 
-日志字段和已知限制见 [v2.1.1 说明](hybrid-auto/README.md)。
+日志字段和已知限制见 [模块说明](hybrid-auto/README.md)。
 
 ### 字幕如何对齐
 

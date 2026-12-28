@@ -2,6 +2,15 @@
 
 v2.0.1 及更早版本见 [Releases](https://github.com/Stewie-code/YouTube-Chinese-Subtitles/releases)。
 
+## v2.1.2
+
+- **固定安装地址**：[模块链接](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule)以后不再变化，在小火箭里更新模块即可换到新版。
+- **提速**：Google 与微软同时开始翻译，批次更小，微软并发更多。模拟每次翻译 2.4 秒时，1,716 条字幕从约 6.5 秒降到约 4.1 秒。
+- 微软请求明显偏慢、连接中断或出现服务器错误时补发一次，先返回的结果优先。
+- 日志加入 `google_ms` 和 `microsoft_ms`，显示各服务的耗时。
+
+**验证**：40 项离线测试通过，并用合成字幕连接过真实翻译接口。尚未在设备上实播。
+
 ## v2.1.1
 
 修复字幕一直停在「简体字幕准备中」的问题。

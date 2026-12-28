@@ -1,0 +1,11 @@
+#!name=YouTube 简体字幕
+#!desc=选「自动翻译 → 繁體中文」看简体。Google 与微软共同补译，缺句显示原文。请先停用其他字幕模块。
+#!version=2.1.2
+#!arguments=mode:single,debug:translate
+#!arguments-desc=繁中入口固定显示简体单语。其他目标沿用原模式。诊断日志仅包含状态和计数。
+
+[Script]
+youtube-chinese-subtitles = type=http-request,pattern=^https:\/\/www\.youtube\.com\/api\/timedtext\?(?:[^#]*&)?(?:tlang|__sryt)=,requires-body=false,timeout=12,engine=jsc,argument=mode={{{mode}}}&debug={{{debug}}},script-path=https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/faa6ccaa6e43becb181f8c8d2c646eac2957312c/hybrid-auto/timedtext-hans.js
+
+[MITM]
+hostname = %APPEND% www.youtube.com

@@ -1,17 +1,17 @@
-# YouTube 简体字幕 · v2.1.1
+# YouTube 简体字幕 · v2.1.2
 
-[复制 Shadowrocket 模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule)。模块名称沿用了测试时的「测试版」字样。
+[复制 Shadowrocket 模块地址](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/youtube-chinese-subtitles.sgmodule)。地址固定，以后在小火箭里更新模块即可。
 
 在 YouTube 选一次 **自动翻译 → 繁體中文**，显示简体单语字幕。这一版的重点是不再卡在「简体字幕准备中」。
 
-[回退 v2.0.1](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/hybrid/v2.0.1-test/yt-caption-auto-hans-v2.0.1-test.sgmodule) · [回退 v2.0.0](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/hybrid/v2.0.0-test/yt-caption-hybrid-hans-v2.0.0-test.sgmodule)
+[回退 v2.1.1](https://raw.githubusercontent.com/Stewie-code/YouTube-Chinese-Subtitles/main/hybrid-auto/yt-caption-auto-hans-v2.1.1-test.sgmodule) · [回退 v2.0.1](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/hybrid/v2.0.1-test/yt-caption-auto-hans-v2.0.1-test.sgmodule) · [回退 v2.0.0](https://yt-autotrans-shadowrocket.c59yzsdbwv.workers.dev/hybrid/v2.0.0-test/yt-caption-hybrid-hans-v2.0.0-test.sgmodule)
 
 ## 相比 v2.0.1 的变化
 
 - **自动识别字幕语言。** YouTube 有时会把含其他语言的字幕标成英文。旧版照标签告诉翻译服务，对方就把这些句子原样退回，于是一直停在 246/509。
 - **赶在播放器放弃之前回复。** iPad 日志显示播放器约 9 秒后放弃字幕请求。每轮最长约 7.8 秒，播放器重试时等待并取得同一份结果。
 - **原样返回的批次会拆小重试**，只译了半句的结果不采用。
-- **加入微软翻译。** Google 约 0.8 秒内没有结果、原样返回或限流时，微软从片尾往前补，两边各译一部分。
+- **加入微软翻译。** 两边同时开始，Google 从片头译起，微软从片尾译起。
 - **有多少显示多少。** 没译出的句子显示原文。覆盖率低于 99% 时，第一句字幕上方注明进度。
 - **短专有名词可以保持原样。** 「GPT-5」这类译文与原文相同的短名称算已完成。
 - 原字幕请求遇到临时错误时重试一次。自动续译的总时间上限从 40 秒缩短到 14 秒。
@@ -24,7 +24,7 @@
 
 ## 日志
 
-在 VPN 日志筛选 `[YT Auto 2.1.1]`。只需分享这些状态行，其他日志可能包含完整地址、签名和账号资料。
+在 VPN 日志筛选 `[YT Auto 2.1.2]`。只需分享这些状态行，其他日志可能包含完整地址、签名和账号资料。
 
 | 字段 | 表示什么 |
 |---|---|
@@ -33,6 +33,7 @@
 | `result=continue` | 本轮已保存，请播放器自动进入下一轮 |
 | `result=preparing` | 续译途中取不到原字幕，只返回进度提示 |
 | `google=` / `microsoft=` | 本轮各服务译出的字幕条数 |
+| `google_ms=` / `microsoft_ms=` | 各服务单次请求的最短与最长耗时 |
 | `failures=` | `unchanged` 原样返回，`sorry` / `blocked` 限流 |
 | `official=429` | YouTube 自己的中文翻译被限流，模块改用上面两个服务 |
 
@@ -44,7 +45,7 @@
 
 ## 验证范围
 
-37 项离线测试通过。另用英德混合的合成字幕连接真实的 Google 与微软接口，在 Google 限流时译完 509 条和 1,716 条字幕。iPad 实播日志显示一支影片的 509 条字幕在约 6.9 秒内全部译完。其他影片和更长的影片尚未在设备上验证，也未重跑需要 macOS 的 JavaScriptCore 测试。
+40 项离线测试通过。另用英德混合的合成字幕连接真实的 Google 与微软接口，在 Google 限流时译完 509 条和 1,716 条字幕。v2.1.1 的 iPad 实播日志显示一支影片的 509 条字幕在约 6.9 秒内全部译完。v2.1.2 和更长的影片尚未在设备上验证，也未重跑需要 macOS 的 JavaScriptCore 测试。
 
 ```sh
 node scripts/build-simplified.cjs hybrid-auto/timedtext.js hybrid-auto/timedtext-hans.js
